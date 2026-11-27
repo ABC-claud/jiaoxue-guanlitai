@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 自招学生销课管理</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --ink: #1f2937;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --shadow: 0 6px 18px rgba(31, 41, 55, .08);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    background: linear-gradient(100deg, #ffffff, #eef3ff);
+    border-bottom: 1px solid var(--line);
+    padding: 22px 28px;
+  }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+  header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 8px; flex-wrap: wrap; }
+  nav a {
+    text-decoration: none; color: var(--muted); font-size: 13px;
+    padding: 5px 12px; border: 1px solid var(--line);
+    border-radius: 999px; background: #fff;
+  }
+  nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
+  .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+  #app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
+
+  button {
+    font: inherit;
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 9px;
+    padding: 6px 12px;
+    transition: .15s;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.danger:hover { border-color: #dc2626; color: #dc2626; }
+  form.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  form.inline input {
+    padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+    background: #fff; color: var(--ink);
+  }
+
+  /* ---------- 总览数字条 ---------- */
+  .overview { display: flex; flex-wrap: wrap; gap: 28px; margin-bottom: 18px; }
+  .overview > div { display: flex; flex-direction: column; }
+  .overview span { color: var(--muted); font-size: 12px; }
+  .overview strong { font-size: 22px; margin-top: 2px; }
+
+  /* ---------- 学生卡片 ---------- */
+  .stu-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; }
+  .stu-card {
+    border: 1px solid var(--line); border-left: 5px solid var(--accent);
+    border-radius: 12px; padding: 14px; background: #fafbfe;
+  }
+  .stu-card.level-warn { border-left-color: #f59e0b; }
+  .stu-card.level-danger { border-left-color: #dc2626; }
+  .stu-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .stu-name { font-size: 16px; font-weight: 700; }
+  .stu-remark { color: var(--muted); font-size: 12px; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 700; }
+  .badge-warn { background: #fef3c7; color: #92400e; }
+  .badge-danger { background: #fee2e2; color: #b91c1c; }
+  .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
+  .stat {
+    background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 10px;
+  }
+  .stat span { display: block; color: var(--muted); font-size: 11px; }
+  .stat strong { display: block; font-size: 18px; margin-top: 3px; }
+  .stat.low strong { color: #b45309; }
+  .stat.out strong { color: #b91c1c; }
+  .fee-line { font-size: 13px; margin: 6px 0 10px; }
+  .fee-line strong { color: #166534; font-size: 16px; }
+  .enroll-list { font-size: 12px; color: #4b5563; margin: 6px 0 10px; }
+  .enroll-row {
+    display: flex; align-items: center; gap: 6px;
+    background: #fff; border: 1px solid var(--line); border-radius: 8px;
+    padding: 4px 8px; margin-bottom: 5px;
+  }
+  .enroll-row button { font-size: 11px; padding: 2px 7px; margin-left: auto; }
+  .empty { color: #b0b6c2; font-size: 12px; padding: 14px 4px; text-align: center; }
+  .stu-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .stu-actions button { font-size: 12px; padding: 4px 9px; }
+
+  @media (max-width: 1000px) {
+    .stats-grid { grid-template-columns: repeat(2, 1fr); }
+    .stu-list { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>自招学生销课管理 · 独立体系不挂机构 · 报课与销课数据全部存于本地 SQLite</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/selfrecruit.html" class="active">自招销课</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+
+  <section class="card">
+    <div class="section-head"><h2>自招课时费</h2><span class="hint">自招学生没有机构，课时费默认 200 元/次，可单独配置</span></div>
+    <form id="rate-form" class="inline">
+      <input id="rate-input" type="number" min="0" step="1" value="200" title="元/次">
+      <span class="hint" style="margin:0">元 / 次</span>
+      <button type="submit">保存课时费</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>续费预警阈值</h2><span class="hint">剩余课时 ≤ 阈值即触发预警；默认 2 次，保存到配置表</span></div>
+    <form id="threshold-form" class="inline">
+      <input id="threshold-input" type="number" min="0" step="1" value="2" title="剩余课时阈值">
+      <button type="submit">保存阈值</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>添加自招学生</h2><span class="hint">type=自招，institution_id 为 NULL，不进机构工资统计</span></div>
+    <form id="student-form" class="inline">
+      <input id="stu-name" placeholder="学生姓名" required>
+      <input id="stu-remark" placeholder="备注（可选）" style="width:200px">
+      <button type="submit">添加自招学生</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>销课总览</h2>
+      <span id="summary-line" class="hint"></span>
+      <button id="refresh-btn">刷新</button>
+    </div>
+    <div id="overview" class="overview"></div>
+    <div id="stu-list" class="stu-list"></div>
+    <p class="hint">
+      口径：剩余课时 = 累计报课次数 − 已完成课次数（周排课表中 status=完成的课，每节扣 1 次）；
+      待销课费 = 剩余课时 × 课时费；剩余 ≤ 预警阈值触发预警（默认 2 次，可在上方调整，≤0 为已用尽/透支）。
+      自招排课请在周排课表选择「自招（不挂机构）」，排完标「完成」即自动计入销课，不计入机构工资。
+    </p>
+  </section>
+</main>
+<script src="/selfrecruit.js"></script>
+</body>
+</html>

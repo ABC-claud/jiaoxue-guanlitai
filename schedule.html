@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 周排课与工资统计</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --ink: #1f2937;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --shadow: 0 6px 18px rgba(31, 41, 55, .08);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    background: linear-gradient(100deg, #ffffff, #eef3ff);
+    border-bottom: 1px solid var(--line);
+    padding: 22px 28px;
+  }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+  header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 8px; flex-wrap: wrap; }
+  nav a {
+    text-decoration: none; color: var(--muted); font-size: 13px;
+    padding: 5px 12px; border: 1px solid var(--line);
+    border-radius: 999px; background: #fff;
+  }
+  nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
+  .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+  #app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
+
+  button {
+    font: inherit;
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 9px;
+    padding: 6px 12px;
+    transition: .15s;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger:hover { border-color: #dc2626; color: #dc2626; }
+
+  /* ---------- 基础设置 ---------- */
+  .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .inst-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .inst-row {
+    display: flex; align-items: center; gap: 8px;
+    background: #f9fafb; border: 1px solid var(--line);
+    border-radius: 10px; padding: 7px 10px;
+  }
+  .inst-row label { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .inst-row input { width: 74px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  form.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  form.inline input, form.inline select {
+    padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink);
+  }
+
+  /* ---------- 周视图 ---------- */
+  .week-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+  .day-col {
+    background: #fafbfe; border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px; min-height: 180px;
+  }
+  .day-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+  .day-head span { font-weight: 700; font-size: 13px; }
+  .day-head small { color: var(--muted); font-size: 11px; }
+  .empty { color: #b0b6c2; font-size: 12px; padding: 14px 4px; text-align: center; }
+  .class-card {
+    border: 1px solid; border-left-width: 5px;
+    border-radius: 10px; padding: 9px; margin-bottom: 9px;
+  }
+  .cc-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .cc-course { font-weight: 700; font-size: 13px; word-break: break-all; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; white-space: nowrap; font-weight: 600; }
+  .st-done   { background: #dcfce7; color: #166534; }
+  .st-leave  { background: #fef3c7; color: #92400e; }
+  .st-cancel { background: #e5e7eb; color: #4b5563; }
+  .cc-inst { font-size: 12px; font-weight: 600; margin-top: 5px; }
+  .cc-meta { font-size: 11px; color: #4b5563; margin-top: 3px; word-break: break-all; }
+  .cc-actions { display: flex; gap: 5px; margin-top: 8px; }
+  .cc-actions button { font-size: 11px; padding: 3px 7px; }
+
+  /* ---------- 工资统计 ---------- */
+  .salary-total { display: flex; flex-wrap: wrap; gap: 30px; margin-bottom: 16px; }
+  .salary-total > div { display: flex; flex-direction: column; }
+  .salary-total span { color: var(--muted); font-size: 12px; }
+  .salary-total strong { font-size: 22px; margin-top: 2px; }
+  .salary-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .salary-table th, .salary-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); }
+  .salary-table th { color: var(--muted); font-weight: 600; background: #f9fafb; }
+  .salary-table td:last-child, .salary-table th:last-child { text-align: right; font-weight: 700; }
+
+  @media (max-width: 1000px) {
+    .week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .settings-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>周排课表 + 工资统计 · 仅「完成」课时计入课时与工资 · 数据全部存于本地 SQLite</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/schedule.html" class="active">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+
+  <section class="card">
+    <div class="section-head"><h2>基础设置</h2><span class="hint">机构底色按 id 自动分配；课时费可单独修改</span></div>
+    <div class="settings-grid">
+      <div>
+        <h3 style="font-size:14px;margin:0 0 8px">机构与课时费</h3>
+        <div id="inst-list" class="inst-list"></div>
+        <form id="inst-form" class="inline">
+          <input id="inst-name" placeholder="机构名称" required>
+          <input id="inst-rate" type="number" min="0" step="1" value="200" title="课时费 元/小时">
+          <button type="submit">添加机构</button>
+        </form>
+      </div>
+      <div>
+        <h3 style="font-size:14px;margin:0 0 8px">添加学生</h3>
+        <div id="student-list" class="hint" style="margin-bottom:10px"></div>
+        <p class="hint" style="margin:0 0 8px">自招学生请在「自招学生销课管理」页面添加。</p>
+        <form id="student-form" class="inline">
+          <input id="student-name" placeholder="学生姓名" required>
+          <select id="student-inst" title="所属机构"></select>
+          <button type="submit">添加学生</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>周排课表</h2>
+      <span id="week-label" class="hint"></span>
+      <button id="prev-week">上一周</button>
+      <button id="this-week">本周</button>
+      <button id="next-week">下一周</button>
+    </div>
+    <div id="week-grid" class="week-grid"></div>
+    <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
+      <h3 style="font-size:14px;margin:0 0 10px">新增一节课</h3>
+      <form id="add-form" class="inline">
+        <input id="f-date" type="date" required>
+        <select id="f-inst" required></select>
+        <select id="f-student"></select>
+        <input id="f-course" placeholder="课程名" style="width:120px">
+        <input id="f-hours" type="number" min="0.5" step="0.5" value="2" title="课时" style="width:70px">
+        <input id="f-note" placeholder="备注" style="width:110px">
+        <button type="submit">添加排课</button>
+      </form>
+      <p class="hint">提示：课表卡片上的「切换状态」按 完成 → 请假 → 取消 循环；「改」修改课时与备注；「删」删除该节。</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>工资统计</h2>
+      <button data-window="month" class="active">本月</button>
+      <button data-window="year">本年</button>
+    </div>
+    <div id="salary-body"></div>
+  </section>
+</main>
+<script src="/schedule.js"></script>
+</body>
+</html>

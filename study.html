@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 学习记录</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --ink: #1f2937;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --shadow: 0 6px 18px rgba(31, 41, 55, .08);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    background: linear-gradient(100deg, #ffffff, #eef3ff);
+    border-bottom: 1px solid var(--line);
+    padding: 22px 28px 16px;
+  }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+  header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 8px; }
+  nav a {
+    text-decoration: none; color: var(--muted); font-size: 13px;
+    padding: 5px 12px; border: 1px solid var(--line);
+    border-radius: 999px; background: #fff;
+  }
+  nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  .section-head {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 12px; margin-bottom: 16px;
+  }
+  .section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
+  .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+  #app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
+  #app-ok { color: #166534; font-weight: 600; margin-bottom: 14px; }
+  button {
+    font: inherit; cursor: pointer; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); border-radius: 9px;
+    padding: 6px 12px; transition: .15s;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.primary:hover { background: #1d4ed8; color: #fff; }
+  button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger:hover { border-color: #dc2626; color: #dc2626; }
+  input, select, textarea {
+    font: inherit; color: var(--ink); background: #fff;
+    border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
+  }
+  textarea { width: 100%; resize: vertical; min-height: 64px; }
+  .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; }
+  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .field.full { grid-column: 1 / -1; }
+  .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .course-wrap { position: relative; }
+  .suggest {
+    position: absolute; z-index: 20; left: 0; right: 0; top: 100%;
+    background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: var(--shadow); max-height: 220px; overflow-y: auto; display: none;
+  }
+  .suggest.show { display: block; }
+  .suggest button {
+    display: block; width: 100%; text-align: left; border: 0;
+    border-radius: 0; padding: 8px 10px; background: #fff;
+  }
+  .suggest button:hover { background: #eef3ff; color: var(--accent); }
+  .course-list, .record-list { display: flex; flex-direction: column; gap: 10px; }
+  .course-row, .record-card {
+    background: #f9fafb; border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px;
+  }
+  .course-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .course-row strong { font-size: 13px; }
+  .course-row .ctext { color: var(--muted); font-size: 12px; flex: 1 1 240px; word-break: break-all; }
+  .course-row .row-actions { display: flex; gap: 6px; margin-left: auto; }
+  .course-row button, .record-card button { font-size: 12px; padding: 3px 8px; }
+  .record-card { background: #fff; }
+  .rc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .rc-head strong { font-size: 14px; }
+  .rc-meta { font-size: 12px; color: var(--muted); }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+  .hw-done { background: #dcfce7; color: #166534; }
+  .hw-partial { background: #fef3c7; color: #92400e; }
+  .hw-none { background: #e5e7eb; color: #4b5563; }
+  .rc-body { margin-top: 8px; font-size: 13px; }
+  .rc-body .lbl { color: var(--accent); font-weight: 600; }
+  .rc-body p { margin: 3px 0 8px; white-space: pre-wrap; word-break: break-word; }
+  .rc-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .toolbar .grow { flex: 1 1 auto; }
+  a.btn {
+    display: inline-block; text-decoration: none; font-size: 13px;
+    background: var(--accent); color: #fff; border: 1px solid var(--accent);
+    border-radius: 9px; padding: 6px 12px;
+  }
+  a.btn:hover { background: #1d4ed8; }
+  @media (max-width: 900px) {
+    .form-grid { grid-template-columns: 1fr; }
+    .field.full { grid-column: 1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>学习记录 + 周报长图导出 · 课程名称从课程目录搜索 · 数据全部存于本地 SQLite</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html" class="active">学习记录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+  <div id="app-ok"></div>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>课程目录管理</h2>
+      <span class="hint">标准课程名与标准内容；填学习记录时按名称搜索</span>
+    </div>
+    <div id="course-list" class="course-list"></div>
+    <form id="course-form" class="inline" style="margin-top:14px">
+      <input id="course-name" placeholder="课程名称" style="width:180px" required>
+      <input id="course-content" placeholder="标准内容" style="width:320px">
+      <button type="submit" class="primary">添加课程</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2 id="record-form-title">新增学习记录</h2>
+      <button id="cancel-edit" style="display:none">取消编辑</button>
+    </div>
+    <form id="record-form">
+      <div class="form-grid">
+        <div class="field">
+          <label for="sr-date">日期</label>
+          <input id="sr-date" type="date" required>
+        </div>
+        <div class="field">
+          <label for="sr-student">学生</label>
+          <select id="sr-student"></select>
+        </div>
+        <div class="field full" id="sr-source-wrap" style="display:none">
+          <label for="sr-source">来源排课（机构）</label>
+          <input id="sr-source" disabled style="width:100%">
+          <span class="hint" style="margin-top:2px">学习记录不存机构字段，此项仅作来源参考，不随记录保存。</span>
+        </div>
+        <div class="field full">
+          <label for="sr-course">课程名称（搜索课程目录）</label>
+          <div class="course-wrap">
+            <input id="sr-course" placeholder="输入课程名关键字，例如：钢琴" autocomplete="off" style="width:100%" required>
+            <div id="course-suggest" class="suggest"></div>
+          </div>
+        </div>
+        <div class="field full">
+          <label for="sr-content">课程内容（选中课程后自动带出标准内容，可修改）</label>
+          <textarea id="sr-content" placeholder="选中课程后自动填入，可在此基础上修改；保存以修改版为准"></textarea>
+        </div>
+        <div class="field full">
+          <label for="sr-homework">作业内容</label>
+          <textarea id="sr-homework" placeholder="本次作业内容"></textarea>
+        </div>
+        <div class="field">
+          <label for="sr-status">作业状态</label>
+          <select id="sr-status">
+            <option value="全部完成">全部完成</option>
+            <option value="部分完成">部分完成</option>
+            <option value="没有写">没有写</option>
+          </select>
+        </div>
+      </div>
+      <div style="margin-top:16px">
+        <button type="submit" id="sr-save" class="primary">保存记录</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>学习记录 · 按周查看</h2>
+      <span id="week-label" class="hint"></span>
+      <button id="prev-week">上一周</button>
+      <button id="this-week">本周</button>
+      <button id="next-week">下一周</button>
+    </div>
+    <div class="toolbar" style="margin-bottom:14px">
+      <label class="hint" for="filter-student">学生筛选</label>
+      <select id="filter-student"></select>
+      <span class="grow"></span>
+      <a id="export-link" class="btn" href="#">下载本周长图</a>
+      <a id="export-csv" class="btn" href="#">导出 CSV</a>
+      <a id="export-json" class="btn" href="#">导出 JSON</a>
+    </div>
+    <div id="record-list" class="record-list"></div>
+    <p class="hint">长图由后端生成 PNG，包含本周日期范围、学生名、每节课的课程名/内容/作业/作业状态，可直接发微信。</p>
+  </section>
+</main>
+<script src="/study.js"></script>
+</body>
+</html>

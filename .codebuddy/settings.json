@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python:*)",
+      "Bash(node:*)",
+      "Bash(sqlite3:*)",
+      "Bash(flask:*)",
+      "Bash(pip:*)",
+      "PowerShell(python:*)",
+      "PowerShell(node:*)",
+      "PowerShell(sqlite3:*)",
+      "PowerShell(flask:*)",
+      "PowerShell(pip:*)"
+    ],
+    "deny": [
+      "Bash(rm -rf:*)",
+      "Bash(del:*)",
+      "Bash(git reset:*)",
+      "Bash(git push:*)"
+    ]
+  }
+}

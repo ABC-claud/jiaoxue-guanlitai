@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 工作台首页</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --ink: #1f2937;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --shadow: 0 6px 18px rgba(31, 41, 55, .08);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    background: linear-gradient(100deg, #ffffff, #eef3ff);
+    border-bottom: 1px solid var(--line);
+    padding: 22px 28px 16px;
+  }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+  header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 8px; flex-wrap: wrap; }
+  nav a {
+    text-decoration: none; color: var(--muted); font-size: 13px;
+    padding: 5px 12px; border: 1px solid var(--line);
+    border-radius: 999px; background: #fff;
+  }
+  nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  .section-head {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 12px; margin-bottom: 14px;
+  }
+  .section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
+  .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+  #app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+  .st-done { background: #dcfce7; color: #166534; }
+  .st-leave { background: #fef3c7; color: #92400e; }
+  .st-cancel { background: #e5e7eb; color: #4b5563; }
+  .hw-partial { background: #fef3c7; color: #92400e; }
+  .hw-none { background: #e5e7eb; color: #4b5563; }
+  .lv-warn { background: #fef3c7; color: #92400e; }
+  .lv-danger { background: #fee2e2; color: #b91c1c; }
+  .row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    background: #f9fafb; border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 12px; margin-bottom: 8px;
+  }
+  .row .main { font-weight: 600; }
+  .row .meta { color: var(--muted); font-size: 12px; }
+  .row .grow { flex: 1 1 auto; }
+  .day-title { font-size: 12px; color: var(--accent); font-weight: 700; margin: 12px 0 6px; }
+  .empty { color: #b0b6c2; font-size: 12px; padding: 14px 4px; text-align: center; }
+  .totals { display: flex; flex-wrap: wrap; gap: 28px; margin-bottom: 14px; }
+  .totals > div { display: flex; flex-direction: column; }
+  .totals span { color: var(--muted); font-size: 12px; }
+  .totals strong { font-size: 22px; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; background: #f9fafb; }
+  td:last-child, th:last-child { text-align: right; font-weight: 700; }
+  a.link { color: var(--accent); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>工作台首页 · 一页看清今日课表、待补作业、续费预警与本月工资 · 数据全部存于本地 SQLite</p>
+  <nav>
+    <a href="/" class="active">工作台首页</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+
+  <section class="card">
+    <div class="section-head"><h2>今日课表</h2><span id="today-label" class="hint"></span></div>
+    <div id="today-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>本周课表</h2><span id="week-label" class="hint"></span></div>
+    <div id="week-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>作业未完成的学习记录</h2><span class="hint">作业状态为「部分完成」或「没有写」</span></div>
+    <div id="hw-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>自招续费预警</h2><span id="renew-label" class="hint"></span></div>
+    <div id="renew-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>本月课时与工资</h2><span id="salary-label" class="hint"></span></div>
+    <div id="salary-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>数据备份</h2>
+      <span class="hint">在 data/ 下生成带时间戳的副本，不覆盖原数据库</span>
+      <button id="backup-btn">一键备份</button>
+    </div>
+    <div id="backup-msg" class="hint"></div>
+  </section>
+</main>
+<script src="/index.js"></script>
+</body>
+</html>
