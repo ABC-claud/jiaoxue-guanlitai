@@ -10,12 +10,43 @@ from flask import Flask, jsonify, request, send_from_directory, send_file
 from PIL import Image, ImageDraw, ImageFont
 import sqlite3
 
-from db import init_db, DB_PATH
+from db import init_db, DB_PATH, DATA_DIR
 
 app = Flask(__name__)
 
 # 启动时初始化数据库（幂等，重复启动不报错）
 init_db()
+
+
+def auto_backup(retention_days=14):
+    """启动自动备份：复制 teaching.db 到 data/backups/YYYY-MM-DD.db，清理超过 retention_days 天的旧备份。
+
+    - 按天命名，同一天多次启动会覆盖当天备份（避免堆积）。
+    - 备份失败不阻断启动（打印告警继续），数据安全由 git 与手动备份兜底。
+    """
+    if not os.path.isfile(DB_PATH):
+        return
+    backup_dir = os.path.join(DATA_DIR, 'backups')
+    os.makedirs(backup_dir, exist_ok=True)
+    try:
+        today_name = date.today().isoformat() + '.db'
+        shutil.copy2(DB_PATH, os.path.join(backup_dir, today_name))
+        # 清理超过保留期的旧备份（只清 data/backups 下 .db，不碰手动备份目录外的文件）
+        cutoff = date.today() - timedelta(days=retention_days)
+        for fn in os.listdir(backup_dir):
+            if not fn.endswith('.db'):
+                continue
+            try:
+                d = date.fromisoformat(fn[:-3])
+            except ValueError:
+                continue
+            if d < cutoff:
+                os.remove(os.path.join(backup_dir, fn))
+    except OSError as e:
+        print(f'[备份告警] 启动自动备份失败：{e}')
+
+
+auto_backup()
 
 
 @app.route('/api/health')
