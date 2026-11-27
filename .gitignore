@@ -7,9 +7,6 @@ data/teaching.db
 data/backups/
 data/*.png
 
-# 误入本目录的其它项目文档（图探天下），待移走，暂不入库
-docs/
-
 # 系统/编辑器
 .DS_Store
 Thumbs.db
