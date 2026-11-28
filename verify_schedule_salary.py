@@ -40,6 +40,26 @@ def check(label, actual, expected):
           ' | 实际=' + repr(actual) + ' | 期望=' + repr(expected))
 
 
+def scoped_totals(summary, inst_ids):
+    """按本轮新建机构 id 求课时/工资合计，隔离历史遗留测试机构对总额的影响。
+
+    本脚本重复运行会往同一 SQLite 库累加测试机构，接口顶层 total_hours/total_salary
+    是库内全部机构的汇总，不能直接与本轮期望的绝对值比较，故用本轮机构 id 做作用域
+    隔离。接口顶层汇总字段另由 check_interface_totals 校验其与明细一致。
+    """
+    rows = [x for x in summary['by_institution'] if x['institution_id'] in inst_ids]
+    return (round(sum(x['hours'] for x in rows), 2),
+            round(sum(x['salary'] for x in rows), 2))
+
+
+def check_interface_totals(summary, label):
+    """校验接口顶层 total_hours/total_salary 与 by_institution 明细合计一致，保留对接口汇总字段的校验。"""
+    detail_hours = round(sum(x['hours'] for x in summary['by_institution']), 2)
+    detail_salary = round(sum(x['salary'] for x in summary['by_institution']), 2)
+    check(label + ' 接口total_hours=明细合计', summary['total_hours'], detail_hours)
+    check(label + ' 接口total_salary=明细合计', summary['total_salary'], detail_salary)
+
+
 def main():
     print('=== 1. 启动 Flask 服务 ===')
     t = threading.Thread(target=lambda: app.run(
@@ -115,8 +135,10 @@ def main():
     check('机构1 工资 4h*200', by[a]['salary'], 800.0)
     check('机构2 完成课时', by[b]['hours'], 2.0)
     check('机构2 工资 2h*260', by[b]['salary'], 520.0)
-    check('月总课时（请假/取消不计）', mo['total_hours'], 6.0)
-    check('月工资总额', mo['total_salary'], 1320.0)
+    check_interface_totals(mo, '月窗口')
+    mo_hours, mo_salary = scoped_totals(mo, (a, b))
+    check('月总课时（请假/取消不计）', mo_hours, 6.0)
+    check('月工资总额', mo_salary, 1320.0)
     check('月区间', mo['period'], '%04d-%02d' % (y, m))
 
     print('\n=== 5. 年窗口统计（%d）===' % y)
@@ -126,20 +148,26 @@ def main():
     byy = {x['institution_id']: x for x in yr['by_institution']}
     check('年机构1 完成课时（含上月2h）', byy[a]['hours'], 6.0)
     check('年机构1 工资 6h*200', byy[a]['salary'], 1200.0)
-    check('年总课时', yr['total_hours'], 8.0)
-    check('年工资总额', yr['total_salary'], 1720.0)
+    check_interface_totals(yr, '年窗口')
+    yr_hours, yr_salary = scoped_totals(yr, (a, b))
+    check('年总课时', yr_hours, 8.0)
+    check('年工资总额', yr_salary, 1720.0)
 
     print('\n=== 6. 状态切换：3h 请假 -> 完成，工资随之变化 ===')
     s, _ = call('PATCH', '/api/schedule/%d/status' % leave_id, {'status': '完成'})
     check('切换状态 HTTP', s, 200)
     s, mo2 = call('GET', '/api/salary/summary?window=month&year=%d&month=%d' % (y, m))
-    check('切完成后月总课时 6+3', mo2['total_hours'], 9.0)
-    check('切完成后月工资 1320+600', mo2['total_salary'], 1920.0)
+    check_interface_totals(mo2, '切完成后月窗口')
+    mo2_hours, mo2_salary = scoped_totals(mo2, (a, b))
+    check('切完成后月总课时 6+3', mo2_hours, 9.0)
+    check('切完成后月工资 1320+600', mo2_salary, 1920.0)
     s, _ = call('PATCH', '/api/schedule/%d/status' % leave_id, {'status': '请假'})
     check('切回请假 HTTP', s, 200)
     s, mo3 = call('GET', '/api/salary/summary?window=month&year=%d&month=%d' % (y, m))
-    check('切回后恢复 6h', mo3['total_hours'], 6.0)
-    check('切回后恢复 1320', mo3['total_salary'], 1320.0)
+    check_interface_totals(mo3, '切回后月窗口')
+    mo3_hours, mo3_salary = scoped_totals(mo3, (a, b))
+    check('切回后恢复 6h', mo3_hours, 6.0)
+    check('切回后恢复 1320', mo3_salary, 1320.0)
 
     print('\n=== 7. 机构单独改课时费即时生效（260 -> 280 -> 260）===')
     s, _ = call('PUT', '/api/institutions/%d' % b, {'hourly_rate': 280})
