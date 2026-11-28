@@ -402,10 +402,11 @@ function bindEvents() {
     const inst = document.getElementById('f-inst').value;
     if (!date || !inst) { showError(new Error('请填写日期并选择机构')); return; }
     const stuVal = document.getElementById('f-student').value;
+    if (!stuVal) { showError(new Error('请选择学生')); return; }
     const payload = {
       date: date,
       institution_id: Number(inst),
-      student_id: stuVal ? Number(stuVal) : null,
+      student_id: Number(stuVal),
       course_name: document.getElementById('f-course').value.trim(),
       hours: Number(document.getElementById('f-hours').value) || 2,
       note: document.getElementById('f-note').value.trim(),

@@ -10,13 +10,24 @@
       "PowerShell(node:*)",
       "PowerShell(sqlite3:*)",
       "PowerShell(flask:*)",
-      "PowerShell(pip:*)"
+      "PowerShell(pip:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "PowerShell(git status:*)",
+      "PowerShell(git diff:*)",
+      "PowerShell(git log:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "PowerShell(git add:*)",
+      "PowerShell(git commit:*)",
+      "PowerShell(git push:*)"
     ],
     "deny": [
       "Bash(rm -rf:*)",
       "Bash(del:*)",
-      "Bash(git reset:*)",
-      "Bash(git push:*)"
+      "Bash(git reset:*)"
     ]
   }
 }

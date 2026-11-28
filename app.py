@@ -252,12 +252,10 @@ def api_schedule_create():
         return jsonify({'error': str(e)}), 400
     conn = _conn()
     try:
-        student_id = None
-        if d.get('student_id') not in (None, ''):
-            try:
-                student_id = _req_int(d.get('student_id'), 'student_id')
-            except _BadInput as e:
-                return jsonify({'error': str(e)}), 400
+        try:
+            student_id = _req_int(d.get('student_id'), 'student_id')
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
         inst_id, err = _resolve_institution_for_student(conn, student_id, d.get('institution_id'))
         if err:
             return jsonify({'error': err}), 400
@@ -294,7 +292,7 @@ def api_schedule_update(sid):
                 return jsonify({'error': '排课不存在'}), 404
             sv = fields.get('student_id', old['student_id'])
             try:
-                fields['student_id'] = _req_int(sv, 'student_id') if sv not in (None, '') else None
+                fields['student_id'] = _req_int(sv, 'student_id')
             except _BadInput as e:
                 return jsonify({'error': str(e)}), 400
             inst_id, err = _resolve_institution_for_student(

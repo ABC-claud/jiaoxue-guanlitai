@@ -4,6 +4,7 @@ __pycache__/
 
 # 数据库与运行时产物（用户真实数据与导出临时文件，不进版本库）
 data/teaching.db
+data/teaching_*.db
 data/backups/
 data/*.png
 
