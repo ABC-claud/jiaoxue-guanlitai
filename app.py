@@ -1279,3 +1279,4 @@ def api_study_export_json():
 if __name__ == '__main__':
     _selfcheck_sentinel()
     app.run(host='127.0.0.1', port=5010, debug=False)
+# 交付链重放验证 v3
