@@ -27,6 +27,7 @@ body {
                "Microsoft YaHei", sans-serif;
   font-size: 14px;
   line-height: 1.5;
+  font-variant-numeric: tabular-nums; /* 全站数字等宽，表格金额/课时对齐 */
 }
 
 /* ---------- 页头与导航 ---------- */
@@ -44,6 +45,13 @@ nav a {
   border-radius: 999px; background: #fff;
 }
 nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+/* 导航分组分隔：组间细线 + 空隙；nav 保持 flex wrap，窄屏分组内顺序不变 */
+nav .nav-sep {
+  align-self: center;
+  width: 1px; height: 16px;
+  background: var(--line);
+  margin: 0 4px;
+}
 
 main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
 
@@ -71,6 +79,8 @@ button {
   font: inherit; cursor: pointer; border: 1px solid var(--line);
   background: #fff; color: var(--ink); border-radius: 9px;
   padding: 6px 12px; transition: .15s;
+  min-height: 24px;           /* WCAG 2.2 AA 目标尺寸下限 */
+  touch-action: manipulation; /* 去移动端点击 300ms 延迟 */
 }
 button:hover { border-color: var(--accent); color: var(--accent); }
 button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -122,6 +132,12 @@ input, select, textarea {
 .metric strong { display: block; font-size: 22px; margin-top: 4px; }
 .metric.warn strong { color: #b45309; }
 .metric.danger strong { color: #b91c1c; }
+
+/* ---------- 基线能力（本单只定义，不在页面应用，后续单按需启用） ---------- */
+/* 收入/课时/时薪大数字：后续单给数值元素加 class num-big */
+.num-big { font-size: 22px; font-weight: 700; }
+/* 行 hover：页面给 table 加 class rows-hover 即生效，本单不应用 */
+.rows-hover tbody tr:hover td { background: #f8fafc; }
 
 /* ---------- 基础响应式 ---------- */
 @media (max-width: 900px) {
