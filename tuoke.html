@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 学生拓科排课与利润</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
+  form.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+  /* ---------- 三个 tab ---------- */
+  .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 16px; }
+  .tabs button.active { border-bottom-color: var(--accent); color: var(--accent); background: transparent; }
+  .tab-panel[hidden] { display: none; }
+
+  /* ---------- 代课老师卡片 ---------- */
+  .teacher-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+  .teacher-card {
+    border: 1px solid var(--line); border-left: 5px solid var(--accent);
+    border-radius: 12px; padding: 14px; background: #fafbfe;
+  }
+  .teacher-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .teacher-name { font-size: 16px; font-weight: 700; }
+  .teacher-meta { color: var(--muted); font-size: 12px; margin: 8px 0 6px; line-height: 1.8; }
+  .teacher-intro { color: #4b5563; font-size: 12px; margin: 6px 0 10px; word-break: break-word; }
+  .teacher-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .teacher-actions button { font-size: 12px; padding: 4px 9px; }
+
+  /* ---------- 表格 ---------- */
+  .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .data-table th, .data-table td { padding: 8px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+  .data-table th { color: var(--muted); font-weight: 600; background: #f9fafb; white-space: nowrap; }
+  .data-table td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .data-table tfoot td { font-weight: 700; border-top: 2px solid var(--line); border-bottom: 0; background: #f9fafb; }
+  .data-table button { font-size: 11px; padding: 3px 7px; }
+  .profit { color: #166534; font-weight: 700; }
+  .table-scroll { overflow-x: auto; }
+
+  /* ---------- 表单栅格 ---------- */
+  .field-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .field-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+  .field-grid label input, .field-grid label select, .field-grid label textarea { width: 100%; color: var(--ink); }
+  .form-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+  .inline-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+
+  /* ---------- 学生搜索选择器 ---------- */
+  .picker { border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: #f9fafb; }
+  .picker-chosen { color: var(--accent); font-size: 12px; font-weight: 600; margin: 6px 0; }
+  .picker-list { display: flex; flex-wrap: wrap; gap: 5px; max-height: 120px; overflow-y: auto; }
+  .picker-list button { font-size: 11px; padding: 3px 8px; }
+
+  /* ---------- 弹层表单 ---------- */
+  .modal {
+    position: fixed; inset: 0; z-index: 50; background: rgba(31, 41, 55, .45);
+    display: flex; align-items: center; justify-content: center; padding: 18px;
+  }
+  .modal[hidden] { display: none; }
+  .modal-box {
+    background: #fff; border-radius: var(--radius); box-shadow: var(--shadow);
+    width: min(640px, 100%); max-height: 90vh; overflow-y: auto; padding: 20px;
+  }
+  .modal-box .section-head { margin-bottom: 14px; }
+  .modal-box textarea { min-height: 70px; resize: vertical; }
+
+  @media (max-width: 700px) {
+    .teacher-list { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>学生拓科排课与利润 · 独立体系：学生共享整库 students 表，利润 = 学生课时费 − 代课时费，仅「完成」课次计入，不进机构工资统计</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/catalog.html">课程目录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+    <a href="/tuoke.html" class="active">拓科排课与利润</a>
+    <a href="/student.html">学员档案</a>
+    <a href="/changelog.html">更新日志</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+
+  <section class="card">
+    <div class="tabs">
+      <button type="button" class="tab-btn active" data-tab="teachers">代课老师</button>
+      <button type="button" class="tab-btn" data-tab="enrollments">学生拓科</button>
+      <button type="button" class="tab-btn" data-tab="schedule">排课</button>
+    </div>
+
+    <div id="panel-teachers" class="tab-panel">
+      <div class="section-head">
+        <h2>代课老师</h2>
+        <span class="hint">按学科分组展示；一个学生可拓多个学科，老师由各学科单独维护</span>
+        <label class="inline-label">学科筛选
+          <select id="teacher-filter"><option value="">全部学科</option></select>
+        </label>
+        <button type="button" id="teacher-add" class="primary">新增代课老师</button>
+        <button type="button" id="teacher-refresh">刷新</button>
+      </div>
+      <div id="teacher-list" class="teacher-list"></div>
+    </div>
+
+    <div id="panel-enrollments" class="tab-panel" hidden>
+      <div class="section-head">
+        <h2>学生拓科报课</h2>
+        <span class="hint">一行 = 一个学生一个学科；学生来自整库 students 表，输入姓名即时筛选</span>
+        <input id="enr-search" type="search" placeholder="按学生姓名筛选表格">
+        <button type="button" id="enr-add" class="primary">新增拓科记录</button>
+        <button type="button" id="enr-refresh">刷新</button>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead><tr>
+            <th>姓名</th><th>性别</th><th>学科</th><th>代课时费</th><th>报课次数</th>
+            <th>利润(课次)</th><th>学校</th><th>届</th><th>年级</th><th>班型</th>
+            <th>好友状态</th><th>来源</th><th>操作</th>
+          </tr></thead>
+          <tbody id="enr-body"></tbody>
+          <tfoot><tr>
+            <td colspan="4">合计（全部拓科记录）</td>
+            <td id="enr-total-count" class="num">0</td>
+            <td id="enr-total-profit" class="num profit">¥0.00</td>
+            <td colspan="7"></td>
+          </tr></tfoot>
+        </table>
+      </div>
+      <p class="hint">
+        利润(课次) = 学生课时费 − 代课时费，由后端现算不存冗余列；合计利润 = 已完成课次 × 差价，请假/取消不计。
+        性别、学校、届、年级、班型、好友状态、来源全部从 students 表联表读取（来源缺失显示「未填写」），拓科表不重复存一份。
+      </p>
+    </div>
+
+    <div id="panel-schedule" class="tab-panel" hidden>
+      <div id="tuoke-metrics" class="metrics"></div>
+      <div class="section-head" style="margin-top:18px">
+        <h2>新增拓科排课</h2>
+        <span class="hint">选拓科记录 → 选代课老师（默认带出已绑定的老师）→ 日期与起止时间 → 课时 → 保存</span>
+      </div>
+      <form id="schedule-form" class="field-grid">
+        <label>拓科记录 *<select id="sch-enrollment" required></select></label>
+        <label>代课老师 *<select id="sch-teacher" required></select></label>
+        <label>日期 *<input id="sch-date" type="date" required></label>
+        <label>开始时间<input id="sch-start" type="time"></label>
+        <label>结束时间<input id="sch-end" type="time"></label>
+        <label>课时<input id="sch-hours" type="number" min="0" step="0.25" placeholder="填起止时段则按时段推导"></label>
+        <label>状态<select id="sch-status">
+          <option value="完成">完成</option><option value="请假">请假</option><option value="取消">取消</option>
+        </select></label>
+        <label>备注<input id="sch-note" placeholder="可选"></label>
+        <div class="form-actions">
+          <button type="submit" class="primary">保存排课</button>
+          <span class="hint" style="margin:0">只有「完成」计入利润，请假/取消不计</span>
+        </div>
+      </form>
+
+      <div class="section-head" style="margin-top:18px">
+        <h2>排课列表</h2>
+        <span class="hint">可把任一课次改为 完成 / 请假 / 取消；改完统计与利润立即重算</span>
+        <button type="button" id="sch-refresh">刷新</button>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead><tr>
+            <th>学生</th><th>学科</th><th>代课老师</th><th>日期</th><th>时段</th>
+            <th>课时</th><th>状态</th><th>利润(课次)</th><th>操作</th>
+          </tr></thead>
+          <tbody id="sch-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="modal" hidden>
+  <div class="modal-box">
+    <div class="section-head"><h2 id="modal-title"></h2><button type="button" id="modal-close">关闭</button></div>
+    <form id="modal-form"></form>
+  </div>
+</div>
+<script src="/tuoke.js"></script>
+</body>
+</html>

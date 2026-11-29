@@ -2792,6 +2792,575 @@ def exported_html(filename):
     return send_from_directory(EXPORT_DIR, filename)
 
 
+# ==================== 学生拓科排课与利润（独立体系） ====================
+# 三张新表：sub_teachers / tuoke_enrollments / tuoke_schedule。
+# 学生一律复用整库共享的 students 表，画像字段全部联表读，拓科表不重复存一份。
+# 利润 = 学生课时费 − 代课时费，由两列现算、不落冗余列；只有 status='完成' 的课次计入。
+# 拓科排课完全独立：不写 schedule 表，不进 /api/salary/summary，不占机构课时。
+
+TUOKE_STATUSES = ('完成', '请假', '取消')
+_TUOKE_STATUS_HINT = 'status 只能是 完成/请假/取消'
+
+_TUOKE_TEACHER_SELECT = (
+    'SELECT id,subject,name,education,age,phone,wechat,intro,created_at FROM sub_teachers')
+
+_TUOKE_ENROLLMENT_SELECT = '''
+    SELECT e.id, e.student_id, e.subject, e.teacher_id,
+           e.student_rate, e.teacher_rate, e.total_count, e.created_at,
+           COALESCE(st.name,'') AS student_name,
+           COALESCE(NULLIF(st.gender,''),'未填写') AS gender,
+           COALESCE(st.school,'') AS school,
+           COALESCE(st.enroll_year,'') AS enroll_year,
+           COALESCE(st.grade,'') AS grade,
+           COALESCE(st.class_type,'') AS class_type,
+           COALESCE(st.friend_status,'') AS friend_status,
+           COALESCE(NULLIF(st.source,''),'未填写') AS source,
+           COALESCE(t.name,'') AS teacher_name,
+           (COALESCE(e.student_rate,0) - COALESCE(e.teacher_rate,0)) AS profit_per_lesson,
+           (SELECT COUNT(*) FROM tuoke_schedule sc
+             WHERE sc.enrollment_id=e.id AND sc.status='完成') AS completed_count
+    FROM tuoke_enrollments e
+    LEFT JOIN students st ON st.id=e.student_id
+    LEFT JOIN sub_teachers t ON t.id=e.teacher_id
+'''
+
+_TUOKE_SCHEDULE_SELECT = '''
+    SELECT sc.id, sc.enrollment_id, sc.date, sc.start_time, sc.end_time, sc.hours,
+           sc.status, sc.note, sc.created_at,
+           e.student_id, e.subject, e.student_rate, e.teacher_rate, e.teacher_id,
+           e.total_count, COALESCE(st.name,'') AS student_name,
+           COALESCE(t.name,'') AS teacher_name,
+           (COALESCE(e.student_rate,0) - COALESCE(e.teacher_rate,0)) AS profit_per_lesson
+    FROM tuoke_schedule sc
+    JOIN tuoke_enrollments e ON e.id=sc.enrollment_id
+    LEFT JOIN students st ON st.id=e.student_id
+    LEFT JOIN sub_teachers t ON t.id=e.teacher_id
+'''
+
+
+def _tuoke_now():
+    return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+
+@app.route('/tuoke')
+@app.route('/tuoke.html')
+def tuoke_page():
+    return send_from_directory(app.root_path, 'tuoke.html')
+
+
+@app.route('/tuoke.js')
+def tuoke_script():
+    return send_from_directory(app.root_path, 'tuoke.js')
+
+
+# ---------- 代课老师 ----------
+def _tuoke_teacher_payload(d, base=None):
+    """解析代课老师字段；年龄/微信可空，学科与名字必填。返回 (payload, error)。"""
+    def pick(k, default=''):
+        if k in d:
+            return d[k]
+        return base[k] if base is not None else default
+
+    subject = str(pick('subject') or '').strip()
+    name = str(pick('name') or '').strip()
+    if not subject or not name:
+        return None, '学科与名字必填'
+    age_raw = pick('age')
+    if age_raw is None or str(age_raw).strip() == '':
+        age = None
+    else:
+        try:
+            age = int(age_raw)
+        except (TypeError, ValueError):
+            return None, 'age 必须是整数'
+        if age < 0 or age > 120:
+            return None, 'age 需在 0-120 之间'
+    wechat = str(pick('wechat', '无') or '').strip() or '无'
+    if wechat not in ('有', '无'):
+        return None, 'wechat 只能是 有/无'
+    return {
+        'subject': subject, 'name': name, 'age': age, 'wechat': wechat,
+        'education': str(pick('education') or '').strip(),
+        'phone': str(pick('phone') or '').strip(),
+        'intro': str(pick('intro') or '').strip(),
+    }, None
+
+
+@app.route('/api/tuoke/sub-teachers')
+def api_tuoke_sub_teachers():
+    subject = request.args.get('subject', '').strip()
+    sql, params = _TUOKE_TEACHER_SELECT, []
+    if subject:
+        sql += ' WHERE subject=?'
+        params.append(subject)
+    sql += ' ORDER BY subject, id'
+    conn = _conn()
+    try:
+        return jsonify(_list(conn.execute(sql, params).fetchall()))
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/sub-teachers', methods=['POST'])
+def api_tuoke_sub_teacher_create():
+    payload, err = _tuoke_teacher_payload(request.get_json(force=True) or {})
+    if err:
+        return jsonify({'error': err}), 400
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            '''INSERT INTO sub_teachers(subject,name,education,age,phone,wechat,intro,created_at)
+               VALUES(?,?,?,?,?,?,?,?)''',
+            (payload['subject'], payload['name'], payload['education'], payload['age'],
+             payload['phone'], payload['wechat'], payload['intro'], _tuoke_now()))
+        conn.commit()
+        row = conn.execute(_TUOKE_TEACHER_SELECT + ' WHERE id=?',
+                           (cur.lastrowid,)).fetchone()
+        return jsonify(dict(row)), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/sub-teachers/<int:tid>', methods=['PUT'])
+def api_tuoke_sub_teacher_update(tid):
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT * FROM sub_teachers WHERE id=?', (tid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '代课老师不存在'}), 404
+        payload, err = _tuoke_teacher_payload(request.get_json(force=True) or {}, row)
+        if err:
+            return jsonify({'error': err}), 400
+        conn.execute('''UPDATE sub_teachers SET subject=?,name=?,education=?,age=?,
+                        phone=?,wechat=?,intro=? WHERE id=?''',
+                     (payload['subject'], payload['name'], payload['education'],
+                      payload['age'], payload['phone'], payload['wechat'],
+                      payload['intro'], tid))
+        conn.commit()
+        out = conn.execute(_TUOKE_TEACHER_SELECT + ' WHERE id=?', (tid,)).fetchone()
+        return jsonify(dict(out))
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/sub-teachers/<int:tid>', methods=['DELETE'])
+def api_tuoke_sub_teacher_delete(tid):
+    conn = _conn()
+    try:
+        if conn.execute('SELECT 1 FROM sub_teachers WHERE id=?', (tid,)).fetchone() is None:
+            return jsonify({'error': '代课老师不存在'}), 404
+        used = conn.execute('SELECT COUNT(*) FROM tuoke_enrollments WHERE teacher_id=?',
+                            (tid,)).fetchone()[0]
+        if used:
+            return jsonify({'error': '该代课老师已被 %d 条拓科报课绑定，请先改挂或删除这些记录' % used,
+                            'references': used}), 409
+        conn.execute('DELETE FROM sub_teachers WHERE id=?', (tid,))
+        conn.commit()
+        return jsonify({'deleted': tid})
+    finally:
+        conn.close()
+
+
+# ---------- 学生拓科报课 ----------
+def _tuoke_enrollment_payload(conn, d, base=None):
+    """解析拓科报课字段；学生/学科必填，费率非负，课次为正整数。返回 (payload, error)。"""
+    def pick(k):
+        if k in d:
+            return d[k]
+        return base[k] if base is not None else None
+
+    try:
+        sid = _req_int(pick('student_id'), 'student_id')
+    except _BadInput as e:
+        return None, str(e)
+    if conn.execute('SELECT 1 FROM students WHERE id=?', (sid,)).fetchone() is None:
+        return None, '学生不存在'
+    subject = str(pick('subject') or '').strip()
+    if not subject:
+        return None, 'subject 必填'
+
+    tid_raw = pick('teacher_id')
+    if tid_raw in (None, ''):
+        tid = None
+    else:
+        try:
+            tid = _req_int(tid_raw, 'teacher_id')
+        except _BadInput as e:
+            return None, str(e)
+        if conn.execute('SELECT 1 FROM sub_teachers WHERE id=?', (tid,)).fetchone() is None:
+            return None, '代课老师不存在'
+
+    rates = {}
+    for key in ('student_rate', 'teacher_rate'):
+        raw = pick(key)
+        if raw is None or str(raw).strip() == '':
+            rates[key] = 0.0
+        else:
+            try:
+                rates[key] = _req_number(raw, key, minimum=0)
+            except _BadInput as e:
+                return None, str(e)
+
+    tc_raw = pick('total_count')
+    if tc_raw is None or str(tc_raw).strip() == '':
+        total = 0
+    else:
+        try:
+            total = _req_int(tc_raw, 'total_count')
+        except _BadInput as e:
+            return None, str(e)
+    if total < 0:
+        return None, 'total_count 不能为负数'
+    if base is None and total <= 0:
+        return None, 'total_count 必须大于 0'
+
+    return {'student_id': sid, 'subject': subject, 'teacher_id': tid,
+            'student_rate': rates['student_rate'], 'teacher_rate': rates['teacher_rate'],
+            'total_count': total}, None
+
+
+def _tuoke_duplicate_enrollment(conn, sid, subject, exclude_id=None):
+    """一个学生一个学科只保留一条拓科记录。"""
+    sql = 'SELECT id FROM tuoke_enrollments WHERE student_id=? AND subject=?'
+    params = [sid, subject]
+    if exclude_id is not None:
+        sql += ' AND id<>?'
+        params.append(exclude_id)
+    return conn.execute(sql, params).fetchone() is not None
+
+
+@app.route('/api/tuoke/students/search')
+def api_tuoke_students_search():
+    """学生候选搜索：从整库 students 表按姓名关键字即时过滤，不新建学生表。"""
+    q = request.args.get('q', '').strip()
+    sql = ('SELECT id,name,gender,school,enroll_year,grade,class_type,friend_status,'
+           'COALESCE(NULLIF(source,\'\'),\'未填写\') AS source FROM students ')
+    params = []
+    if q:
+        sql += "WHERE name LIKE ? ESCAPE '\\' "
+        params.append(_like_pattern(q))
+    sql += 'ORDER BY id LIMIT 20'
+    conn = _conn()
+    try:
+        return jsonify(_list(conn.execute(sql, params).fetchall()))
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/enrollments')
+def api_tuoke_enrollments():
+    q = request.args.get('q', '').strip()
+    sql, params = _TUOKE_ENROLLMENT_SELECT, []
+    if q:
+        sql += "WHERE st.name LIKE ? ESCAPE '\\' "
+        params.append(_like_pattern(q))
+    sql += ' ORDER BY e.id'
+    conn = _conn()
+    try:
+        return jsonify(_list(conn.execute(sql, params).fetchall()))
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/enrollments', methods=['POST'])
+def api_tuoke_enrollment_create():
+    conn = _conn()
+    try:
+        payload, err = _tuoke_enrollment_payload(conn, request.get_json(force=True) or {})
+        if err:
+            return jsonify({'error': err}), 400
+        if _tuoke_duplicate_enrollment(conn, payload['student_id'], payload['subject']):
+            return jsonify({'error': '该学生已有此学科的拓科记录，请直接编辑原记录（一个学科一条）'}), 409
+        cur = conn.execute(
+            '''INSERT INTO tuoke_enrollments(student_id,subject,teacher_id,student_rate,
+               teacher_rate,total_count,created_at) VALUES(?,?,?,?,?,?,?)''',
+            (payload['student_id'], payload['subject'], payload['teacher_id'],
+             payload['student_rate'], payload['teacher_rate'], payload['total_count'],
+             _tuoke_now()))
+        conn.commit()
+        row = conn.execute(_TUOKE_ENROLLMENT_SELECT + ' WHERE e.id=?',
+                           (cur.lastrowid,)).fetchone()
+        return jsonify(dict(row)), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/enrollments/<int:eid>', methods=['PUT'])
+def api_tuoke_enrollment_update(eid):
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT * FROM tuoke_enrollments WHERE id=?', (eid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '拓科报课记录不存在'}), 404
+        payload, err = _tuoke_enrollment_payload(
+            conn, request.get_json(force=True) or {}, row)
+        if err:
+            return jsonify({'error': err}), 400
+        if _tuoke_duplicate_enrollment(conn, payload['student_id'], payload['subject'], eid):
+            return jsonify({'error': '该学生已有此学科的拓科记录（一个学科一条）'}), 409
+        conn.execute('''UPDATE tuoke_enrollments SET student_id=?,subject=?,teacher_id=?,
+                        student_rate=?,teacher_rate=?,total_count=? WHERE id=?''',
+                     (payload['student_id'], payload['subject'], payload['teacher_id'],
+                      payload['student_rate'], payload['teacher_rate'],
+                      payload['total_count'], eid))
+        conn.commit()
+        out = conn.execute(_TUOKE_ENROLLMENT_SELECT + ' WHERE e.id=?', (eid,)).fetchone()
+        return jsonify(dict(out))
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/enrollments/<int:eid>', methods=['DELETE'])
+def api_tuoke_enrollment_delete(eid):
+    conn = _conn()
+    try:
+        if conn.execute('SELECT 1 FROM tuoke_enrollments WHERE id=?', (eid,)).fetchone() is None:
+            return jsonify({'error': '拓科报课记录不存在'}), 404
+        # 只清理本体系的排课，绝不碰 schedule 表
+        conn.execute('DELETE FROM tuoke_schedule WHERE enrollment_id=?', (eid,))
+        conn.execute('DELETE FROM tuoke_enrollments WHERE id=?', (eid,))
+        conn.commit()
+        return jsonify({'deleted': eid})
+    finally:
+        conn.close()
+
+
+# ---------- 拓科排课 ----------
+def _tuoke_schedule_payload(d, base=None):
+    """解析拓科排课字段；起止时段齐全时课时以时段为准。返回 (payload, error)。"""
+    def raw(k):
+        if k in d:
+            return d[k]
+        return base[k] if base is not None else None
+
+    try:
+        lesson_date = _req_date(raw('date'))
+    except _BadInput as e:
+        return None, str(e)
+    try:
+        start_time, end_time = _req_time_range(
+            {'start_time': raw('start_time'), 'end_time': raw('end_time')})
+    except _BadInput as e:
+        return None, str(e)
+    hours_raw = raw('hours')
+    if hours_raw is None or str(hours_raw).strip() == '':
+        hours = 0.0
+    else:
+        try:
+            hours = _req_number(hours_raw, 'hours', minimum=0)
+        except _BadInput as e:
+            return None, str(e)
+    status = str(raw('status') or ('完成' if base is None else base['status']))
+    if status not in TUOKE_STATUSES:
+        return None, _TUOKE_STATUS_HINT
+    return {
+        'date': lesson_date, 'start_time': start_time, 'end_time': end_time,
+        'hours': _hours_from_range(start_time, end_time, hours),
+        'status': status, 'note': str(raw('note') or ''),
+    }, None
+
+
+def _tuoke_validate_teacher(conn, tid_raw):
+    if tid_raw in (None, ''):
+        return None, None
+    try:
+        tid = _req_int(tid_raw, 'teacher_id')
+    except _BadInput as e:
+        return None, str(e)
+    if conn.execute('SELECT 1 FROM sub_teachers WHERE id=?', (tid,)).fetchone() is None:
+        return None, '代课老师不存在'
+    return tid, None
+
+
+@app.route('/api/tuoke/schedule')
+def api_tuoke_schedule_list():
+    sql, params = _TUOKE_SCHEDULE_SELECT, []
+    eid = request.args.get('enrollment_id', '').strip()
+    if eid:
+        try:
+            params.append(int(eid))
+            sql += ' WHERE sc.enrollment_id=?'
+        except (TypeError, ValueError):
+            pass
+    sql += ' ORDER BY sc.date, sc.id'
+    conn = _conn()
+    try:
+        return jsonify(_list(conn.execute(sql, params).fetchall()))
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/schedule', methods=['POST'])
+def api_tuoke_schedule_create():
+    d = request.get_json(force=True) or {}
+    conn = _conn()
+    try:
+        try:
+            eid = _req_int(d.get('enrollment_id'), 'enrollment_id')
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
+        enr = conn.execute('SELECT teacher_id FROM tuoke_enrollments WHERE id=?',
+                           (eid,)).fetchone()
+        if enr is None:
+            return jsonify({'error': '拓科报课记录不存在'}), 404
+        payload, err = _tuoke_schedule_payload(d)
+        if err:
+            return jsonify({'error': err}), 400
+        tid_raw = d.get('teacher_id') if 'teacher_id' in d else enr['teacher_id']
+        tid, err = _tuoke_validate_teacher(conn, tid_raw)
+        if err:
+            return jsonify({'error': err}), 400
+        if tid is None:
+            return jsonify({'error': 'teacher_id 必填（可先给该拓科记录绑定代课老师）'}), 400
+        cur = conn.execute(
+            '''INSERT INTO tuoke_schedule(enrollment_id,date,start_time,end_time,
+               hours,status,note,created_at) VALUES(?,?,?,?,?,?,?,?)''',
+            (eid, payload['date'], payload['start_time'], payload['end_time'],
+             payload['hours'], payload['status'], payload['note'], _tuoke_now()))
+        # 排课时选的老师回写为这条拓科记录的默认老师，下次排课自动带出
+        conn.execute('UPDATE tuoke_enrollments SET teacher_id=? WHERE id=?', (tid, eid))
+        conn.commit()
+        row = conn.execute(_TUOKE_SCHEDULE_SELECT + ' WHERE sc.id=?',
+                           (cur.lastrowid,)).fetchone()
+        return jsonify(dict(row)), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/schedule/<int:sid>', methods=['PUT'])
+def api_tuoke_schedule_update(sid):
+    d = request.get_json(force=True) or {}
+    conn = _conn()
+    try:
+        old = conn.execute('SELECT * FROM tuoke_schedule WHERE id=?', (sid,)).fetchone()
+        if old is None:
+            return jsonify({'error': '拓科排课不存在'}), 404
+        payload, err = _tuoke_schedule_payload(d, old)
+        if err:
+            return jsonify({'error': err}), 400
+        eid = old['enrollment_id']
+        if 'enrollment_id' in d:
+            try:
+                eid = _req_int(d.get('enrollment_id'), 'enrollment_id')
+            except _BadInput as e:
+                return jsonify({'error': str(e)}), 400
+            if conn.execute('SELECT 1 FROM tuoke_enrollments WHERE id=?',
+                            (eid,)).fetchone() is None:
+                return jsonify({'error': '拓科报课记录不存在'}), 400
+        if 'teacher_id' in d:
+            tid, err = _tuoke_validate_teacher(conn, d.get('teacher_id'))
+            if err:
+                return jsonify({'error': err}), 400
+            if tid is None:
+                return jsonify({'error': 'teacher_id 不能为空'}), 400
+            conn.execute('UPDATE tuoke_enrollments SET teacher_id=? WHERE id=?', (tid, eid))
+        conn.execute('''UPDATE tuoke_schedule SET enrollment_id=?,date=?,start_time=?,
+                        end_time=?,hours=?,status=?,note=? WHERE id=?''',
+                     (eid, payload['date'], payload['start_time'], payload['end_time'],
+                      payload['hours'], payload['status'], payload['note'], sid))
+        conn.commit()
+        out = conn.execute(_TUOKE_SCHEDULE_SELECT + ' WHERE sc.id=?', (sid,)).fetchone()
+        return jsonify(dict(out))
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/schedule/<int:sid>/status', methods=['PATCH'])
+def api_tuoke_schedule_status(sid):
+    status = str((request.get_json(force=True) or {}).get('status') or '')
+    if status not in TUOKE_STATUSES:
+        return jsonify({'error': _TUOKE_STATUS_HINT}), 400
+    conn = _conn()
+    try:
+        cur = conn.execute('UPDATE tuoke_schedule SET status=? WHERE id=?', (status, sid))
+        if cur.rowcount == 0:
+            return jsonify({'error': '拓科排课不存在'}), 404
+        conn.commit()
+        return jsonify({'id': sid, 'status': status})
+    finally:
+        conn.close()
+
+
+@app.route('/api/tuoke/schedule/<int:sid>', methods=['DELETE'])
+def api_tuoke_schedule_delete(sid):
+    conn = _conn()
+    try:
+        cur = conn.execute('DELETE FROM tuoke_schedule WHERE id=?', (sid,))
+        if cur.rowcount == 0:
+            return jsonify({'error': '拓科排课不存在'}), 404
+        conn.commit()
+        return jsonify({'deleted': sid})
+    finally:
+        conn.close()
+
+
+# ---------- 统计：只有 status='完成' 的课次计入利润 ----------
+@app.route('/api/tuoke/summary')
+def api_tuoke_summary():
+    conn = _conn()
+    try:
+        rows = conn.execute('''
+            SELECT e.id, e.student_id, COALESCE(st.name,'') AS student_name, e.subject,
+                   e.total_count, e.student_rate, e.teacher_rate,
+                   COALESCE(SUM(CASE WHEN sc.status='完成' THEN 1 ELSE 0 END),0) AS completed_count,
+                   COUNT(sc.id) AS scheduled_count
+            FROM tuoke_enrollments e
+            LEFT JOIN students st ON st.id=e.student_id
+            LEFT JOIN tuoke_schedule sc ON sc.enrollment_id=e.id
+            GROUP BY e.id ORDER BY e.id''').fetchall()
+        by_student, by_subject = {}, {}
+        items = []
+        totals = {'enrollments': 0, 'total_count': 0, 'scheduled_count': 0,
+                  'completed_count': 0, 'profit': 0.0}
+        for r in rows:
+            per = round(float(r['student_rate'] or 0) - float(r['teacher_rate'] or 0), 2)
+            completed = int(r['completed_count'])
+            profit = round(per * completed, 2)
+            item = {
+                'id': r['id'], 'student_id': r['student_id'],
+                'student_name': r['student_name'], 'subject': r['subject'],
+                'total_count': int(r['total_count']),
+                'scheduled_count': int(r['scheduled_count']),
+                'completed_count': completed,
+                'student_rate': round(float(r['student_rate'] or 0), 2),
+                'teacher_rate': round(float(r['teacher_rate'] or 0), 2),
+                'profit_per_lesson': per, 'profit': profit,
+            }
+            items.append(item)
+
+            s = by_student.setdefault(r['student_id'], {
+                'student_id': r['student_id'], 'student_name': r['student_name'],
+                'total_count': 0, 'scheduled_count': 0, 'completed_count': 0,
+                'profit': 0.0})
+            s['total_count'] += item['total_count']
+            s['scheduled_count'] += item['scheduled_count']
+            s['completed_count'] += completed
+            s['profit'] = round(s['profit'] + profit, 2)
+
+            sub = by_subject.setdefault(r['subject'], {
+                'subject': r['subject'], 'total_count': 0, 'scheduled_count': 0,
+                'completed_count': 0, 'profit': 0.0})
+            sub['total_count'] += item['total_count']
+            sub['scheduled_count'] += item['scheduled_count']
+            sub['completed_count'] += completed
+            sub['profit'] = round(sub['profit'] + profit, 2)
+
+            totals['enrollments'] += 1
+            totals['total_count'] += item['total_count']
+            totals['scheduled_count'] += item['scheduled_count']
+            totals['completed_count'] += completed
+            totals['profit'] = round(totals['profit'] + profit, 2)
+
+        return jsonify({
+            'by_student': [by_student[k] for k in sorted(by_student)],
+            'by_subject': [by_subject[k] for k in sorted(by_subject)],
+            'items': items, 'totals': totals,
+            'rule': "利润 = 已完成课次 × (学生课时费 − 代课时费)；请假/取消不计",
+        })
+    finally:
+        conn.close()
+
+
 if __name__ == '__main__':
     _selfcheck_sentinel()
     app.run(host='127.0.0.1', port=5010, debug=False)

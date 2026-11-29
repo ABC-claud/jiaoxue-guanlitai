@@ -93,6 +93,42 @@ CREATE TABLE IF NOT EXISTS course_phrases (
     text TEXT NOT NULL,
     use_count INTEGER NOT NULL DEFAULT 0
 );
+
+-- 学生拓科排课与利润：独立三表，不并入 schedule/enrollments，不进机构工资统计。
+CREATE TABLE IF NOT EXISTS sub_teachers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT NOT NULL,
+    name TEXT NOT NULL,
+    education TEXT,
+    age INTEGER,
+    phone TEXT,
+    wechat TEXT,
+    intro TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tuoke_enrollments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES students(id),
+    subject TEXT NOT NULL,
+    teacher_id INTEGER REFERENCES sub_teachers(id),
+    student_rate REAL NOT NULL DEFAULT 0,
+    teacher_rate REAL NOT NULL DEFAULT 0,
+    total_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tuoke_schedule (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    enrollment_id INTEGER NOT NULL REFERENCES tuoke_enrollments(id),
+    date TEXT NOT NULL,
+    start_time TEXT,
+    end_time TEXT,
+    hours REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT '完成',
+    note TEXT,
+    created_at TEXT
+);
 """
 
 
