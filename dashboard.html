@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据看板 · 教学管理工作台</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
+  .ctrl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .ctrl-bar label { color: var(--muted); font-size: 12px; }
+  .big-num { font-size: 34px; font-weight: 700; line-height: 1.2; }
+  .delta-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+  .delta {
+    font-size: 13px; font-weight: 700; padding: 5px 11px; border-radius: 999px;
+    background: #f3f4f6; border: 1px solid var(--line);
+  }
+  .delta.up { color: #0f766e; border-color: #99f6e4; background: #f0fdfa; }
+  .delta.down { color: #b45309; border-color: #fde68a; background: #fffbeb; }
+  .delta.flat { color: var(--muted); }
+  .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 16px; }
+  .split-item { background: #f9fafb; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .split-item span { display: block; color: var(--muted); font-size: 12px; }
+  .split-item strong { display: block; font-size: 19px; margin-top: 4px; }
+  .split-item em { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .bar-row { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; font-size: 12px; }
+  .bar-label { width: 110px; flex: 0 0 auto; color: var(--ink); }
+  .bar-track { flex: 1 1 auto; height: 14px; background: #f3f4f6; border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+  .bar-value { width: 120px; text-align: right; font-weight: 700; flex: 0 0 auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; background: #f9fafb; }
+  td.num, th.num { text-align: right; }
+  tr.total-row td { font-weight: 700; background: #f9fafb; }
+  .trend-svg { width: 100%; height: auto; display: block; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .legend i { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; }
+  .formula {
+    display: inline-block; font-size: 12px; color: #1e40af; background: #eff6ff;
+    border: 1px solid #bfdbfe; border-radius: 8px; padding: 3px 9px; margin-top: 8px;
+  }
+  @media (max-width: 600px) {
+    .bar-label { width: 76px; }
+    .bar-value { width: 90px; }
+    .big-num { font-size: 28px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>数据看板 · 月/年总数据与同比环比 · 统计口径固定，数据全部来自本地 SQLite（只读）</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/dashboard.html" class="active">数据看板</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/catalog.html">课程目录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+    <a href="/tuoke.html">拓科排课与利润</a>
+    <a href="/student.html">学员档案</a>
+    <a href="/changelog.html">更新日志</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+
+  <section class="card">
+    <div class="section-head"><h2>统计窗口</h2><span id="window-range" class="hint"></span></div>
+    <div class="ctrl-bar">
+      <button type="button" id="btn-month" class="active">按月</button>
+      <button type="button" id="btn-year">按年</button>
+      <label for="sel-year">年份</label>
+      <select id="sel-year"></select>
+      <label for="sel-month">月份</label>
+      <select id="sel-month"></select>
+    </div>
+    <p class="hint">月窗口：同比对比去年同月，环比对比上月；年窗口：同比对比去年，环比不适用（显示 —）。</p>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>收入</h2><span class="hint" id="income-note"></span></div>
+    <div id="income-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>课时数量</h2><span class="hint">机构完成课时 + 自招完成课时，不含拓科</span></div>
+    <div id="hours-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>综合平均时薪</h2><span class="hint">分子分母口径一致</span></div>
+    <div id="hourly-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>拓科利润（单列，不计入收入）</h2><span class="hint">仅已完成课次产生利润</span></div>
+    <div id="tuoke-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>学生来源</h2><span id="source-note" class="hint"></span></div>
+    <div id="source-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>学生年级</h2><span id="grade-note" class="hint"></span></div>
+    <div id="grade-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>不同机构数据</h2><span class="hint" id="inst-note"></span></div>
+    <div id="institution-box"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>近 12 个月收入 / 课时趋势</h2><span class="hint">纯 SVG 手绘，不依赖外部库</span></div>
+    <div class="legend">
+      <span><i style="background:#2563eb"></i>收入（蓝线，按收入最大值归一）</span>
+      <span><i style="background:#0f766e"></i>课时（青色虚线，按课时最大值归一）</span>
+    </div>
+    <div id="trend-box"></div>
+  </section>
+</main>
+<script src="/dashboard.js"></script>
+</body>
+</html>

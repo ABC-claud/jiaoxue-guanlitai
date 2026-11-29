@@ -3361,6 +3361,223 @@ def api_tuoke_summary():
         conn.close()
 
 
+# ==================== 数据看板：只读聚合统计 ====================
+# 与工作台首页 /api/dashboard 完全独立。口径固定：
+#   收入 = 机构代课工资 + 自招课费（拓科利润单列，绝不并入）；
+#   课时 = 机构完成课时 + 自招完成课时（不含拓科）；
+#   综合平均时薪 = 收入 ÷ 课时；同比 = 去年同期 / 去年，环比 = 上期。
+def _analytics_bounds(window, year, month):
+    """统计区间左闭右开，与工资统计的月份切分一致。"""
+    if window == 'month':
+        start = '%04d-%02d-01' % (year, month)
+        ny, nm = (year + 1, 1) if month == 12 else (year, month + 1)
+        end = '%04d-%02d-01' % (ny, nm)
+        label = '%04d-%02d' % (year, month)
+    else:
+        start = '%04d-01-01' % year
+        end = '%04d-01-01' % (year + 1)
+        label = '%04d' % year
+    return start, end, label
+
+
+def _previous_month(year, month):
+    return (year - 1, 12) if month == 1 else (year, month - 1)
+
+
+def _analytics_metric(current, compare):
+    """比较值为 0 时不做除法；两边都是 0 视为持平，None 表示「上期为 0」。"""
+    if compare:
+        rate = round((current - compare) * 100.0 / compare, 2)
+    elif current == 0:
+        rate = 0.0
+    else:
+        rate = None
+    return {'current': current, 'compare': compare, 'change_rate': rate}
+
+
+def _analytics_totals(conn, start, end):
+    """机构 + 自招的完成课聚合；拓科表完全不参与。"""
+    inst_rows = conn.execute('''
+        SELECT i.id AS institution_id, i.name, i.hourly_rate,
+               COALESCE(SUM(CASE WHEN s.status='完成' THEN s.hours ELSE 0 END),0) AS hours,
+               COALESCE(SUM(CASE WHEN s.status='完成' THEN 1 ELSE 0 END),0) AS completed_count
+        FROM institutions i
+        LEFT JOIN schedule s ON s.institution_id=i.id AND s.institution_id<>0
+             AND s.date>=? AND s.date<?
+        GROUP BY i.id ORDER BY i.id''', (start, end)).fetchall()
+    institutions = []
+    inst_hours, inst_salary, inst_count = 0.0, 0.0, 0
+    for r in inst_rows:
+        hours = round(float(r['hours'] or 0), 2)
+        salary = round(hours * float(r['hourly_rate'] or 0), 2)
+        count = int(r['completed_count'])
+        institutions.append({
+            'institution_id': r['institution_id'], 'name': r['name'],
+            'hourly_rate': float(r['hourly_rate'] or 0),
+            'hours': hours, 'completed_count': count, 'salary': salary,
+        })
+        inst_hours = round(inst_hours + hours, 2)
+        inst_salary = round(inst_salary + salary, 2)
+        inst_count += count
+
+    sr_rows = conn.execute('''
+        SELECT s.hours, st.self_recruit_rate
+        FROM schedule s
+        LEFT JOIN students st ON st.id=s.student_id
+        WHERE s.institution_id=? AND s.status='完成'
+          AND s.date>=? AND s.date<?''',
+        (SELF_RECRUIT_INSTITUTION_ID, start, end)).fetchall()
+    sr_hours, sr_fee, sr_count = 0.0, 0.0, 0
+    for r in sr_rows:
+        hours = round(float(r['hours'] or 0), 2)
+        # 学生级课时费优先，空值回落 config 的 self_recruit_hourly_rate
+        rate = _effective_self_recruit_rate(conn, r['self_recruit_rate'])
+        sr_hours = round(sr_hours + hours, 2)
+        sr_fee = round(sr_fee + round(hours * rate, 2), 2)
+        sr_count += 1
+
+    income = round(inst_salary + sr_fee, 2)
+    hours = round(inst_hours + sr_hours, 2)
+    return {
+        'income': income, 'hours': hours,
+        'hourly': round(income / hours, 2) if hours else 0.0,
+        'institution_salary': inst_salary, 'institution_hours': inst_hours,
+        'institution_count': inst_count, 'institutions': institutions,
+        'self_recruit_fee': sr_fee, 'self_recruit_hours': sr_hours,
+        'self_recruit_count': sr_count,
+    }
+
+
+def _analytics_tuoke(conn, start, end):
+    """拓科利润单列：已完成课次 ×（学生课时费 − 代课时费）。"""
+    row = conn.execute('''
+        SELECT COALESCE(SUM(CASE WHEN sc.status='完成' THEN 1 ELSE 0 END),0) AS completed_count,
+               COALESCE(SUM(CASE WHEN sc.status='完成'
+                           THEN (e.student_rate - e.teacher_rate) ELSE 0 END),0) AS profit
+        FROM tuoke_schedule sc
+        JOIN tuoke_enrollments e ON e.id=sc.enrollment_id
+        WHERE sc.date>=? AND sc.date<?''', (start, end)).fetchone()
+    return {'completed_count': int(row['completed_count']),
+            'profit': round(float(row['profit'] or 0), 2)}
+
+
+def _analytics_distribution(conn, column):
+    """students 表某列的分布；空值（含纯空格）归「未填写」。"""
+    # 别名不能叫 name：否则 GROUP BY 会优先绑定 students.name（学生姓名），
+    # 变成按学生逐行分组，来源/年级分布被拆成一人一组。
+    rows = conn.execute(
+        "SELECT COALESCE(NULLIF(TRIM(%s),''),'未填写') AS dist_name, COUNT(*) AS n "
+        'FROM students GROUP BY dist_name ORDER BY n DESC, dist_name' % column).fetchall()
+    total = sum(int(r['n']) for r in rows)
+    return {'total': total, 'items': [
+        {'name': r['dist_name'], 'count': int(r['n']),
+         'percent': round(int(r['n']) * 100.0 / total, 1) if total else 0.0}
+        for r in rows]}
+
+
+@app.route('/api/analytics')
+def api_analytics():
+    """数据看板只读统计：window=month&year=&month= 或 window=year&year=。"""
+    window = request.args.get('window', 'month')
+    if window not in ('month', 'year'):
+        return jsonify({'error': 'window 只能是 month 或 year'}), 400
+    today = date.today()
+    try:
+        year = int(request.args.get('year', today.year))
+    except (TypeError, ValueError):
+        year = today.year
+    try:
+        month = int(request.args.get('month', today.month))
+    except (TypeError, ValueError):
+        month = today.month
+    if window == 'month' and (month < 1 or month > 12):
+        return jsonify({'error': 'month 必须是 1-12'}), 400
+    if year < 1 or year > 9998:
+        return jsonify({'error': 'year 超出范围'}), 400
+
+    start, end, period = _analytics_bounds(window, year, month)
+    if window == 'month':
+        y_start, y_end, y_label = _analytics_bounds('month', year - 1, month)
+        pm_year, pm_month = _previous_month(year, month)
+        m_start, m_end, m_label = _analytics_bounds('month', pm_year, pm_month)
+    else:
+        y_start, y_end, y_label = _analytics_bounds('year', year - 1, 0)
+        m_start = m_end = m_label = None
+
+    conn = _conn()
+    try:
+        cur = _analytics_totals(conn, start, end)
+        yoy = _analytics_totals(conn, y_start, y_end)
+        mom = _analytics_totals(conn, m_start, m_end) if window == 'month' else None
+        tuoke = _analytics_tuoke(conn, start, end)
+        sources = _analytics_distribution(conn, 'source')
+        grades = _analytics_distribution(conn, 'grade')
+        # 近 12 个月趋势：月窗口以所选月为末月，年窗口以所选年 12 月为末月
+        ty, tm = (year, month) if window == 'month' else (year, 12)
+        trend = []
+        for _ in range(12):
+            ts, te, tlabel = _analytics_bounds('month', ty, tm)
+            t = _analytics_totals(conn, ts, te)
+            trend.append({'period': tlabel, 'income': t['income'], 'hours': t['hours']})
+            ty, tm = _previous_month(ty, tm)
+        trend.reverse()
+    finally:
+        conn.close()
+
+    metrics = {}
+    for key, label in (('income', '收入'), ('hours', '课时数量'),
+                       ('hourly', '综合平均时薪')):
+        metrics[key] = {
+            'label': label, 'current': cur[key],
+            'yoy': _analytics_metric(cur[key], yoy[key]),
+            'mom': (_analytics_metric(cur[key], mom[key])
+                    if mom is not None else None),
+        }
+    inst_items = cur['institutions']
+    total_salary = cur['institution_salary']
+    for it in inst_items:
+        it['share'] = (round(it['salary'] * 100.0 / total_salary, 2)
+                       if total_salary else 0.0)
+    inst_items.sort(key=lambda x: (-x['salary'], x['institution_id']))
+
+    return jsonify({
+        'window': window, 'year': year,
+        'month': month if window == 'month' else None,
+        'period': period, 'range': [start, end],
+        'compare_periods': {'yoy': y_label, 'mom': m_label},
+        'metrics': metrics,
+        'breakdown': {
+            'institution_salary': cur['institution_salary'],
+            'institution_hours': cur['institution_hours'],
+            'institution_count': cur['institution_count'],
+            'self_recruit_fee': cur['self_recruit_fee'],
+            'self_recruit_hours': cur['self_recruit_hours'],
+            'self_recruit_count': cur['self_recruit_count'],
+        },
+        'tuoke': tuoke, 'sources': sources, 'grades': grades,
+        'institutions': {'items': inst_items, 'total_salary': total_salary,
+                         'total_hours': cur['institution_hours'],
+                         'total_completed_count': cur['institution_count']},
+        'trend': trend,
+        'rules': {
+            'income': '机构代课工资 + 自招课费；拓科利润单列，不计入收入',
+            'hours': '机构完成课时 + 自招完成课时；不含拓科课时',
+            'hourly': '(机构工资+自招课费) ÷ (机构课时+自招课时)',
+            'tuoke': '已完成拓科课次 ×（学生课时费 − 代课时费），仅单列',
+        },
+    })
+
+
+@app.route('/dashboard.html')
+def dashboard_page():
+    return send_from_directory(app.root_path, 'dashboard.html')
+
+
+@app.route('/dashboard.js')
+def dashboard_script():
+    return send_from_directory(app.root_path, 'dashboard.js')
+
+
 if __name__ == '__main__':
     _selfcheck_sentinel()
     app.run(host='127.0.0.1', port=5010, debug=False)
