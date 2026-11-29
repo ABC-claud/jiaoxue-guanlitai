@@ -22,7 +22,17 @@
       "Bash(git push:*)",
       "PowerShell(git add:*)",
       "PowerShell(git commit:*)",
-      "PowerShell(git push:*)"
+      "PowerShell(git push:*)",
+      "Bash(cat:*)",
+      "Bash(ls:*)",
+      "Bash(grep:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(find:*)",
+      "Bash(curl:*)",
+      "Bash(netstat:*)",
+      "Bash(tasklist:*)"
     ],
     "deny": [
       "Bash(rm -rf:*)",
