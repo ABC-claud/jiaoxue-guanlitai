@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS students (
     enroll_year TEXT,
     class_type TEXT,
     homeroom TEXT,
-    friend_status TEXT
+    friend_status TEXT,
+    self_recruit_rate REAL,
+    source TEXT
 );
 
 CREATE TABLE IF NOT EXISTS courses (
@@ -107,6 +109,7 @@ def init_db():
                 'grade': 'TEXT', 'school': 'TEXT', 'gender': 'TEXT',
                 'score': 'REAL', 'enroll_year': 'TEXT', 'class_type': 'TEXT',
                 'homeroom': 'TEXT', 'friend_status': 'TEXT',
+                'self_recruit_rate': 'REAL', 'source': 'TEXT',
             },
             'courses': {
                 'topic_id': 'INTEGER', 'grp': 'TEXT',

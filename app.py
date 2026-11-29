@@ -1975,7 +1975,8 @@ SELF_RECRUIT_INSTITUTION_ID = 0
 SELF_RECRUIT_RATE_KEY = 'self_recruit_hourly_rate'
 DEFAULT_SELF_RECRUIT_RATE = 200.0
 LOW_REMAINING_THRESHOLD_KEY = 'self_recruit_warning_threshold'
-LOW_REMAINING_THRESHOLD = 2
+LOW_REMAINING_THRESHOLD = 3
+SELF_RECRUIT_SOURCES = ('转介绍', '小红书', '抖音', '公众号', '广告')
 
 
 class _BadInput(ValueError):
@@ -2038,8 +2039,24 @@ def _self_recruit_rate(conn):
         return DEFAULT_SELF_RECRUIT_RATE
 
 
+def _effective_self_recruit_rate(conn, student_rate):
+    """学生级课时费优先；老数据没有学生级费率时回落到全局 config，不报错。"""
+    if student_rate is not None and str(student_rate).strip() != '':
+        try:
+            rate = float(student_rate)
+            if rate == rate and rate not in (float('inf'), float('-inf')) and rate >= 0:
+                return rate
+        except (TypeError, ValueError):
+            pass
+    return _self_recruit_rate(conn)
+
+
 def _low_remaining_threshold(conn):
-    """自招预警阈值从 config 表读取；无配置或配置非法时沿用默认 2。"""
+    """自招预警阈值从 config 表读取；无配置或配置非法时回落默认 3。
+
+    不动用户已经存过的配置值：只有取不到（或非法）时才用默认值，
+    避免把用户主动改过的阈值暴力覆盖掉。
+    """
     row = conn.execute('SELECT value FROM config WHERE key=?',
                        (LOW_REMAINING_THRESHOLD_KEY,)).fetchone()
     if row is None or row['value'] is None:
@@ -2080,6 +2097,8 @@ def api_warning_threshold_set():
         conn.close()
 
 
+# 全局费率接口保留作「老数据兜底 / 工资统计」用，页面已不再把它当主入口；
+# 新学生的课时费按学生级 self_recruit_rate 存储，每个学生可以不同。
 @app.route('/api/self-recruit/rate')
 def api_self_recruit_rate_get():
     conn = _conn()
@@ -2108,11 +2127,17 @@ def api_self_recruit_rate_set():
 
 
 def _self_recruit_overview(conn):
-    """自招学生总览数据（路由与首页共用）：销课实时由 schedule 计算。"""
+    """自招学生总览数据（路由与首页共用）：销课实时由 schedule 计算。
+
+    待销课费按每个学生自己的课时费算；老数据无学生级费率时回落全局值。
+    返回的 rate 仅作兜底费率展示，不再是每个学生共用的费率。
+    """
     rate = _self_recruit_rate(conn)
     threshold = _low_remaining_threshold(conn)
     rows = conn.execute('''
-        SELECT st.id, st.name, st.remark,
+        SELECT st.id, st.name, st.remark, st.self_recruit_rate,
+               st.gender, st.school, st.enroll_year, st.grade,
+               st.class_type, st.friend_status, st.source,
                COALESCE(SUM(e.total_count),0) AS total_enrolled,
                (SELECT COUNT(*) FROM schedule s
                  WHERE s.student_id=st.id AND s.status='完成') AS completed_count
@@ -2132,11 +2157,19 @@ def _self_recruit_overview(conn):
         total = int(r['total_enrolled'])
         completed = int(r['completed_count'])
         remaining = total - completed
-        fee = round(max(remaining, 0) * rate, 2)
+        stu_rate = _effective_self_recruit_rate(conn, r['self_recruit_rate'])
+        fee = round(max(remaining, 0) * stu_rate, 2)
         level = ('danger' if remaining <= 0 else
                  'warn' if remaining <= threshold else 'ok')
         items.append({
             'id': r['id'], 'name': r['name'], 'remark': r['remark'] or '',
+            'self_recruit_rate': stu_rate,
+            'rate_from_student': r['self_recruit_rate'] is not None
+                                 and str(r['self_recruit_rate']).strip() != '',
+            'gender': r['gender'] or '', 'school': r['school'] or '',
+            'enroll_year': r['enroll_year'] or '', 'grade': r['grade'] or '',
+            'class_type': r['class_type'] or '', 'friend_status': r['friend_status'] or '',
+            'source': r['source'] or '',
             'total_enrolled': total, 'completed_count': completed,
             'remaining': remaining, 'pending_fee': fee,
             'warning_level': level, 'need_renew': level != 'ok',
@@ -2168,15 +2201,43 @@ def api_self_recruit_student_create():
     name = str(d.get('name', '')).strip()
     if not name:
         return jsonify({'error': 'name 必填'}), 400
+    # 表单里课时费与初始报课次数都是必填；接口对老调用方容错：
+    # 课时费缺省时按全局兜底值落库，仍存成学生级字段；不传报课次数则不建初始报课记录。
+    total = None
+    if d.get('total_count') not in (None, ''):
+        try:
+            total = _req_int(d.get('total_count'), 'total_count')
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
+        if total <= 0:
+            return jsonify({'error': 'total_count 必须大于 0'}), 400
+    gender = str(d.get('gender') or '').strip()
+    if gender and gender not in ('男', '女'):
+        return jsonify({'error': 'gender 只能是男或女'}), 400
+    source = str(d.get('source') or '').strip()
+    if source and source not in SELF_RECRUIT_SOURCES:
+        return jsonify({'error': 'source 不合法'}), 400
     conn = _conn()
     try:
+        rate = _effective_self_recruit_rate(conn, d.get('self_recruit_rate'))
         cur = conn.execute(
-            'INSERT INTO students(name,type,institution_id,remark) VALUES(?,?,NULL,?)',
-            (name, SELF_RECRUIT_TYPE, str(d.get('remark') or '')))
+            '''INSERT INTO students(name,type,institution_id,remark,gender,
+               self_recruit_rate,school,enroll_year,grade,class_type,friend_status,source)
+               VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?)''',
+            (name, SELF_RECRUIT_TYPE, str(d.get('remark') or ''), gender, rate,
+             str(d.get('school') or '').strip(), str(d.get('enroll_year') or '').strip(),
+             str(d.get('grade') or '').strip(), str(d.get('class_type') or '').strip(),
+             str(d.get('friend_status') or '').strip(), source))
+        sid = cur.lastrowid
+        if total is not None:
+            conn.execute(
+                'INSERT INTO enrollments(student_id,total_count,enrolled_at) VALUES(?,?,?)',
+                (sid, total, date.today().isoformat()))
         conn.commit()
-        row = conn.execute('SELECT id,name,type,institution_id,remark FROM students WHERE id=?',
-                           (cur.lastrowid,)).fetchone()
-        return jsonify(dict(row)), 201
+        row = conn.execute('SELECT * FROM students WHERE id=?', (sid,)).fetchone()
+        result = dict(row)
+        result['total_count'] = total
+        return jsonify(result), 201
     finally:
         conn.close()
 
@@ -2190,14 +2251,40 @@ def api_self_recruit_student_update(sid):
                            (sid, SELF_RECRUIT_TYPE)).fetchone()
         if row is None:
             return jsonify({'error': '自招学生不存在'}), 404
-        name = str(d.get('name', row['name'])).strip()
-        if not name:
-            return jsonify({'error': 'name 必填'}), 400
-        remark = str(d.get('remark', row['remark'] or ''))
-        conn.execute('UPDATE students SET name=?,remark=? WHERE id=?', (name, remark, sid))
+        fields = {}
+        if 'name' in d:
+            name = str(d.get('name') or '').strip()
+            if not name:
+                return jsonify({'error': 'name 必填'}), 400
+            fields['name'] = name
+        if 'remark' in d:
+            fields['remark'] = str(d.get('remark') or '')
+        if 'gender' in d:
+            gender = str(d.get('gender') or '').strip()
+            if gender and gender not in ('男', '女'):
+                return jsonify({'error': 'gender 只能是男或女'}), 400
+            fields['gender'] = gender
+        if 'source' in d:
+            source = str(d.get('source') or '').strip()
+            if source and source not in SELF_RECRUIT_SOURCES:
+                return jsonify({'error': 'source 不合法'}), 400
+            fields['source'] = source
+        if 'self_recruit_rate' in d:
+            try:
+                fields['self_recruit_rate'] = _req_number(
+                    d.get('self_recruit_rate'), 'self_recruit_rate', minimum=0)
+            except _BadInput as e:
+                return jsonify({'error': str(e)}), 400
+        for key in ('school', 'enroll_year', 'grade', 'class_type', 'friend_status'):
+            if key in d:
+                fields[key] = str(d.get(key) or '').strip()
+        if fields:
+            # 键全部来自上面的固定白名单，不接收前端拼进来的列名
+            sql = 'UPDATE students SET ' + ','.join(k + '=?' for k in fields) + ' WHERE id=?'
+            conn.execute(sql, list(fields.values()) + [sid])
         conn.commit()
-        return jsonify({'id': sid, 'name': name, 'type': SELF_RECRUIT_TYPE,
-                        'institution_id': None, 'remark': remark})
+        updated = conn.execute('SELECT * FROM students WHERE id=?', (sid,)).fetchone()
+        return jsonify(dict(updated))
     finally:
         conn.close()
 
@@ -2250,7 +2337,7 @@ def api_self_recruit_enrollment_create():
         return jsonify({'error': 'total_count 必须大于 0'}), 400
     conn = _conn()
     try:
-        stu = conn.execute('SELECT id FROM students WHERE id=? AND type=?',
+        stu = conn.execute('SELECT id,self_recruit_rate FROM students WHERE id=? AND type=?',
                            (sid, SELF_RECRUIT_TYPE)).fetchone()
         if stu is None:
             return jsonify({'error': '自招学生不存在'}), 404
@@ -2260,7 +2347,10 @@ def api_self_recruit_enrollment_create():
         conn.commit()
         row = conn.execute('SELECT * FROM enrollments WHERE id=?',
                            (cur.lastrowid,)).fetchone()
-        return jsonify(dict(row)), 201
+        result = dict(row)
+        result['amount'] = round(
+            total * _effective_self_recruit_rate(conn, stu['self_recruit_rate']), 2)
+        return jsonify(result), 201
     finally:
         conn.close()
 
@@ -2300,6 +2390,59 @@ def api_self_recruit_enrollment_delete(eid):
         conn.execute('DELETE FROM enrollments WHERE id=?', (eid,))
         conn.commit()
         return jsonify({'deleted': eid})
+    finally:
+        conn.close()
+
+
+@app.route('/api/self-recruit/renewals')
+def api_self_recruit_renewals():
+    """续报汇总：按学生累加 enrollments 的报课次数与金额（金额=课次×该生课时费）。
+
+    历史多次报课会累加课次与金额；老数据没有学生级课时费时按全局值兜底。
+    追加报课仍复用 POST /api/self-recruit/enrollments，不另建写入接口。
+    """
+    conn = _conn()
+    try:
+        rows = conn.execute('''
+            SELECT st.id, st.name, st.self_recruit_rate,
+                   COALESCE(SUM(e.total_count),0) AS total_count,
+                   COUNT(e.id) AS enrollment_count
+            FROM students st
+            LEFT JOIN enrollments e ON e.student_id=st.id
+            WHERE st.type=?
+            GROUP BY st.id ORDER BY st.id''', (SELF_RECRUIT_TYPE,)).fetchall()
+        details = conn.execute('''
+            SELECT e.id, e.student_id, e.total_count, e.enrolled_at
+            FROM enrollments e JOIN students st ON st.id=e.student_id
+            WHERE st.type=? ORDER BY e.id''', (SELF_RECRUIT_TYPE,)).fetchall()
+        items = []
+        by_id = {}
+        totals = {'students': 0, 'total_count': 0, 'total_amount': 0.0}
+        for r in rows:
+            rate = _effective_self_recruit_rate(conn, r['self_recruit_rate'])
+            count = int(r['total_count'])
+            item = {
+                'id': r['id'], 'name': r['name'], 'self_recruit_rate': rate,
+                'total_count': count,
+                'total_amount': round(count * rate, 2),
+                'enrollment_count': int(r['enrollment_count']),
+                'enrollments': [],
+            }
+            items.append(item)
+            by_id[r['id']] = item
+            totals['students'] += 1
+            totals['total_count'] += count
+            totals['total_amount'] = round(totals['total_amount'] + item['total_amount'], 2)
+        for r in details:
+            item = by_id.get(r['student_id'])
+            if item is None:
+                continue
+            item['enrollments'].append({
+                'id': r['id'], 'total_count': r['total_count'],
+                'enrolled_at': r['enrolled_at'],
+                'amount': round(r['total_count'] * item['self_recruit_rate'], 2),
+            })
+        return jsonify({'items': items, 'totals': totals})
     finally:
         conn.close()
 

@@ -49,6 +49,27 @@
   .stu-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .stu-actions button { font-size: 12px; padding: 4px 9px; }
 
+  /* ---------- 添加自招学生：栅格表单 ---------- */
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .form-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+  .form-grid label input, .form-grid label select { width: 100%; color: var(--ink); }
+  .form-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+
+  /* ---------- tab 切换 ---------- */
+  .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 16px; }
+  .tabs button.active { border-bottom-color: var(--accent); color: var(--accent); background: transparent; }
+  .tab-panel[hidden] { display: none; }
+
+  /* ---------- 续报表 ---------- */
+  .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .data-table th, .data-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+  .data-table th { color: var(--muted); font-weight: 600; background: #f9fafb; }
+  .data-table tfoot td { font-weight: 700; border-top: 2px solid var(--line); border-bottom: 0; }
+  .data-table td.num { font-variant-numeric: tabular-nums; }
+  .sub-list { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  .data-table button { font-size: 12px; padding: 3px 9px; }
+
   @media (max-width: 1000px) {
     .stats-grid { grid-template-columns: repeat(2, 1fr); }
     .stu-list { grid-template-columns: 1fr; }
@@ -73,44 +94,63 @@
   <div id="app-error"></div>
 
   <section class="card">
-    <div class="section-head"><h2>自招课时费</h2><span class="hint">自招学生没有机构，课时费默认 200 元/次，可单独配置</span></div>
-    <form id="rate-form" class="inline">
-      <input id="rate-input" type="number" min="0" step="1" value="200" title="元/次">
-      <span class="hint" style="margin:0">元 / 次</span>
-      <button type="submit">保存课时费</button>
-    </form>
-  </section>
-
-  <section class="card">
-    <div class="section-head"><h2>续费预警阈值</h2><span class="hint">剩余课时 ≤ 阈值即触发预警；默认 2 次，保存到配置表</span></div>
+    <div class="section-head"><h2>续费预警阈值</h2><span class="hint">剩余课时 ≤ 阈值即触发预警；默认 3 次，保存到配置表（未配置时按 3 处理）</span></div>
     <form id="threshold-form" class="inline">
-      <input id="threshold-input" type="number" min="0" step="1" value="2" title="剩余课时阈值">
+      <input id="threshold-input" type="number" min="0" step="1" value="3" title="剩余课时阈值">
       <button type="submit">保存阈值</button>
     </form>
   </section>
 
   <section class="card">
-    <div class="section-head"><h2>添加自招学生</h2><span class="hint">type=自招，institution_id 为 NULL，不进机构工资统计</span></div>
-    <form id="student-form" class="inline">
-      <input id="stu-name" placeholder="学生姓名" required>
-      <input id="stu-remark" placeholder="备注（可选）" style="width:200px">
-      <button type="submit">添加自招学生</button>
+    <div class="section-head"><h2>添加自招学生</h2><span class="hint">type=自招，institution_id 为 NULL，不进机构工资统计；课时费按学生单独记录</span></div>
+    <form id="student-form" class="form-grid">
+      <label>姓名 *<input id="stu-name" placeholder="学生姓名" required></label>
+      <label>性别<select id="stu-gender"><option value="">请选择</option><option value="男">男</option><option value="女">女</option></select></label>
+      <label>自招课时费 *（元/次）<input id="stu-rate" type="number" min="0" step="0.01" placeholder="如 800" required></label>
+      <label>报课次数 *（初始课次）<input id="stu-count" type="number" min="1" step="1" placeholder="如 10" required></label>
+      <label>学校<input id="stu-school" placeholder="学校（可选）"></label>
+      <label>届<input id="stu-enroll-year" placeholder="如 2024届"></label>
+      <label>年级<input id="stu-grade" placeholder="如 高一"></label>
+      <label>班型<select id="stu-class-type"><option value="">请选择</option><option value="1v1">1v1</option><option value="1v2">1v2</option><option value="1v3">1v3</option><option value="1v多">1v多</option></select></label>
+      <label>好友状态<input id="stu-friend" placeholder="好友状态（可选）"></label>
+      <label>来源<select id="stu-source"><option value="">请选择</option><option value="转介绍">转介绍</option><option value="小红书">小红书</option><option value="抖音">抖音</option><option value="公众号">公众号</option><option value="广告">广告</option></select></label>
+      <label>备注<input id="stu-remark" placeholder="备注（可选）"></label>
+      <div class="form-actions"><button type="submit" class="primary">添加自招学生</button><span class="hint" style="margin:0">* 为必填</span></div>
     </form>
   </section>
 
   <section class="card">
-    <div class="section-head">
-      <h2>销课总览</h2>
-      <span id="summary-line" class="hint"></span>
-      <button id="refresh-btn">刷新</button>
+    <div class="tabs">
+      <button type="button" class="tab-btn active" data-tab="students">学生列表</button>
+      <button type="button" class="tab-btn" data-tab="renewals">续报</button>
     </div>
-    <div id="overview" class="overview"></div>
-    <div id="stu-list" class="stu-list"></div>
-    <p class="hint">
-      口径：剩余课时 = 累计报课次数 − 已完成课次数（周排课表中 status=完成的课，每节扣 1 次）；
-      待销课费 = 剩余课时 × 课时费；剩余 ≤ 预警阈值触发预警（默认 2 次，可在上方调整，≤0 为已用尽/透支）。
-      自招排课请在周排课表选择「自招（不挂机构）」，排完标「完成」即自动计入销课，不计入机构工资。
-    </p>
+
+    <div id="panel-students" class="tab-panel">
+      <div class="section-head">
+        <h2>销课总览</h2>
+        <span id="summary-line" class="hint"></span>
+        <button id="refresh-btn">刷新</button>
+      </div>
+      <div id="overview" class="overview"></div>
+      <div id="stu-list" class="stu-list"></div>
+      <p class="hint">
+        口径：剩余课时 = 累计报课次数 − 已完成课次数（周排课表中 status=完成的课，每节扣 1 次）；
+        待销课费 = 剩余课时 × 该生课时费（老数据无学生级课时费时按全局兜底）；剩余 ≤ 预警阈值触发预警（默认 3 次，可在上方调整，≤0 为已用尽/透支）。
+        自招排课请在周排课表选择「自招（不挂机构）」，排完标「完成」即自动计入销课，不计入机构工资。
+      </p>
+    </div>
+
+    <div id="panel-renewals" class="tab-panel" hidden>
+      <div class="section-head">
+        <h2>续报汇总</h2>
+        <span class="hint">数据来自报课记录：历史多次报课累加课次与金额（课次 × 该生课时费）；点「追加报课」完成续费</span>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>学生名字</th><th>报名课次数量</th><th>课时费总额</th><th>操作</th></tr></thead>
+        <tbody id="renewal-body"></tbody>
+        <tfoot><tr><td>合计</td><td id="renewal-total-count" class="num">0</td><td id="renewal-total-amount" class="num">¥0</td><td></td></tr></tfoot>
+      </table>
+    </div>
   </section>
 </main>
 <script src="/selfrecruit.js"></script>

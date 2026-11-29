@@ -1,7 +1,7 @@
 'use strict';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
-const state = { data: null };
+const state = { data: null, renewals: null, tab: 'students' };
 
 async function api(url, opts) {
   const res = await fetch(url, opts);
@@ -30,13 +30,12 @@ function showError(err) {
 function warnText(level) {
   if (level === 'danger') return '课时已用尽或透支，请尽快续报';
   if (level === 'warn') return '课时不足（剩余 ≤ ' +
-    (state.data ? state.data.warning_threshold : 2) + '），建议续报';
+    (state.data ? state.data.warning_threshold : 3) + '），建议续报';
   return '';
 }
 
-function renderRate() {
+function renderThreshold() {
   if (!state.data) return;
-  document.getElementById('rate-input').value = state.data.rate;
   document.getElementById('threshold-input').value = state.data.warning_threshold;
 }
 
@@ -50,8 +49,8 @@ function renderOverview() {
     '<div><span>待销课费合计</span><strong>¥' + t.pending_fee + '</strong></div>';
   const warnCount = state.data.items.filter(function (x) { return x.need_renew; }).length;
   document.getElementById('summary-line').textContent =
-    '课时费 ¥' + state.data.rate + '/次 · 阈值 ≤ ' + state.data.warning_threshold +
-    ' 次预警 · 当前 ' + warnCount + ' 人需续报';
+    '阈值 ≤ ' + state.data.warning_threshold + ' 次预警 · 当前 ' + warnCount +
+    ' 人需续报 · 待销课费按各生课时费计算';
 }
 
 function cardHtml(it) {
@@ -59,11 +58,16 @@ function cardHtml(it) {
   const badge = it.need_renew
     ? '<span class="badge badge-' + it.warning_level + '">' + warnText(it.warning_level) + '</span>'
     : '';
+  const profile = [it.gender, it.school, it.enroll_year, it.grade,
+                   it.class_type, it.friend_status, it.source]
+    .filter(function (v) { return v !== null && v !== undefined && String(v).trim() !== ''; })
+    .map(escapeHtml).join(' · ');
   let html = '<div class="stu-card' + cls + '">' +
     '<div class="stu-top">' +
       '<span class="stu-name">' + escapeHtml(it.name) + '</span>' + badge +
       (it.remark ? '<span class="stu-remark">' + escapeHtml(it.remark) + '</span>' : '') +
     '</div>' +
+    (profile ? '<div class="stu-remark">' + profile + '</div>' : '') +
     '<div class="stats-grid">' +
       '<div class="stat"><span>报课次数</span><strong>' + it.total_enrolled + '</strong></div>' +
       '<div class="stat"><span>已完成</span><strong>' + it.completed_count + '</strong></div>' +
@@ -71,8 +75,9 @@ function cardHtml(it) {
         '"><span>剩余课时</span><strong>' + it.remaining + '</strong></div>' +
       '<div class="stat"><span>待销课费</span><strong>¥' + it.pending_fee + '</strong></div>' +
     '</div>' +
-    '<div class="fee-line">待销课费 = 剩余 ' + it.remaining + ' × ¥' + state.data.rate +
-      ' = <strong>¥' + it.pending_fee + '</strong></div>' +
+    '<div class="fee-line">待销课费 = 剩余 ' + it.remaining + ' × ¥' + it.self_recruit_rate +
+      ' = <strong>¥' + it.pending_fee + '</strong>' +
+      (it.rate_from_student ? '' : '（老数据，沿用全局兜底费率）') + '</div>' +
     '<div class="enroll-list"><div style="color:#6b7280;margin-bottom:4px">报课记录</div>';
 
   if (!it.enrollments.length) {
@@ -88,7 +93,7 @@ function cardHtml(it) {
   html += '</div>' +
     '<div class="stu-actions">' +
       '<button type="button" data-action="enroll" data-id="' + it.id + '">报课</button>' +
-      '<button type="button" data-action="edit" data-id="' + it.id + '">改名/备注</button>' +
+      '<button type="button" data-action="edit" data-id="' + it.id + '">改名/备注/课时费</button>' +
       '<button type="button" data-action="del" data-id="' + it.id + '">删除</button>' +
       '<a href="/schedule.html" style="font-size:12px;color:#2563eb;align-self:center">去周排课表排课 →</a>' +
     '</div>' +
@@ -105,12 +110,42 @@ function renderCards() {
   box.innerHTML = state.data.items.map(cardHtml).join('');
 }
 
+function renderRenewals() {
+  if (!state.renewals) return;
+  const body = document.getElementById('renewal-body');
+  if (!state.renewals.items.length) {
+    body.innerHTML = '<tr><td colspan="4" class="empty">暂无自招学生</td></tr>';
+  } else {
+    body.innerHTML = state.renewals.items.map(function (it) {
+      const detail = it.enrollments.map(function (e) {
+        return escapeHtml(e.enrolled_at || '—') + ' ' + e.total_count + ' 次 ¥' + e.amount;
+      }).join(' · ');
+      return '<tr>' +
+        '<td>' + escapeHtml(it.name) +
+          (detail ? '<div class="sub-list">' + detail + '</div>' : '') + '</td>' +
+        '<td class="num">' + it.total_count + '</td>' +
+        '<td class="num">¥' + it.total_amount + '</td>' +
+        '<td><button type="button" data-action="renew" data-id="' + it.id + '">追加报课</button></td>' +
+        '</tr>';
+    }).join('');
+  }
+  const t = state.renewals.totals;
+  document.getElementById('renewal-total-count').textContent = t.total_count;
+  document.getElementById('renewal-total-amount').textContent = '¥' + t.total_amount;
+}
+
 async function load() {
   document.getElementById('app-error').textContent = '';
-  state.data = await api('/api/self-recruit/summary');
-  renderRate();
+  const result = await Promise.all([
+    api('/api/self-recruit/summary'),
+    api('/api/self-recruit/renewals')
+  ]);
+  state.data = result[0];
+  state.renewals = result[1];
+  renderThreshold();
   renderOverview();
   renderCards();
+  renderRenewals();
 }
 
 async function runAndLoad(fn) {
@@ -127,14 +162,14 @@ function bindEvents() {
     runAndLoad(async function () {});
   });
 
-  document.getElementById('rate-form').addEventListener('submit', function (e) {
-    e.preventDefault();
-    const rate = Number(document.getElementById('rate-input').value);
-    if (!isFinite(rate) || rate < 0) { showError(new Error('课时费无效')); return; }
-    runAndLoad(function () {
-      return api('/api/self-recruit/rate', {
-        method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ rate: rate })
+  document.querySelectorAll('.tab-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.tab = btn.getAttribute('data-tab');
+      document.querySelectorAll('.tab-btn').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
       });
+      document.getElementById('panel-students').hidden = state.tab !== 'students';
+      document.getElementById('panel-renewals').hidden = state.tab !== 'renewals';
     });
   });
 
@@ -155,16 +190,30 @@ function bindEvents() {
   document.getElementById('student-form').addEventListener('submit', function (e) {
     e.preventDefault();
     const name = document.getElementById('stu-name').value.trim();
+    const rate = Number(document.getElementById('stu-rate').value);
+    const count = Number(document.getElementById('stu-count').value);
     if (!name) return;
-    const remark = document.getElementById('stu-remark').value.trim();
+    if (!isFinite(rate) || rate < 0) { showError(new Error('自招课时费无效')); return; }
+    if (!Number.isInteger(count) || count <= 0) { showError(new Error('报课次数必须是正整数')); return; }
+    const payload = {
+      name: name,
+      gender: document.getElementById('stu-gender').value,
+      self_recruit_rate: rate,
+      total_count: count,
+      school: document.getElementById('stu-school').value.trim(),
+      enroll_year: document.getElementById('stu-enroll-year').value.trim(),
+      grade: document.getElementById('stu-grade').value.trim(),
+      class_type: document.getElementById('stu-class-type').value,
+      friend_status: document.getElementById('stu-friend').value.trim(),
+      source: document.getElementById('stu-source').value,
+      remark: document.getElementById('stu-remark').value.trim()
+    };
     runAndLoad(function () {
       return api('/api/self-recruit/students', {
-        method: 'POST', headers: JSON_HEADERS,
-        body: JSON.stringify({ name: name, remark: remark })
+        method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(payload)
       });
     }).then(function () {
-      document.getElementById('stu-name').value = '';
-      document.getElementById('stu-remark').value = '';
+      document.getElementById('student-form').reset();
     });
   });
 
@@ -192,10 +241,17 @@ function bindEvents() {
       if (name === null) return;
       const remark = window.prompt('备注', item.remark);
       if (remark === null) return;
+      const rateRaw = window.prompt('自招课时费（元/次，留空沿用原值）', item.self_recruit_rate);
+      if (rateRaw === null) return;
+      const payload = { name: name.trim(), remark: remark.trim() };
+      if (String(rateRaw).trim() !== '') {
+        const rate = Number(rateRaw);
+        if (!isFinite(rate) || rate < 0) { showError(new Error('自招课时费无效')); return; }
+        payload.self_recruit_rate = rate;
+      }
       runAndLoad(function () {
         return api('/api/self-recruit/students/' + id, {
-          method: 'PUT', headers: JSON_HEADERS,
-          body: JSON.stringify({ name: name.trim(), remark: remark.trim() })
+          method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(payload)
         });
       });
     } else if (action === 'del') {
@@ -210,6 +266,23 @@ function bindEvents() {
         return api('/api/self-recruit/enrollments/' + id, { method: 'DELETE' });
       });
     }
+  });
+
+  document.getElementById('renewal-body').addEventListener('click', function (e) {
+    const btn = e.target.closest('button[data-action="renew"]');
+    if (!btn) return;
+    const id = Number(btn.getAttribute('data-id'));
+    const item = state.renewals.items.filter(function (x) { return x.id === id; })[0];
+    const n = window.prompt('给「' + (item ? item.name : '') + '」追加报课：课次', '10');
+    if (n === null) return;
+    const total = Number(n);
+    if (!Number.isInteger(total) || total <= 0) { showError(new Error('课次必须是正整数')); return; }
+    runAndLoad(function () {
+      return api('/api/self-recruit/enrollments', {
+        method: 'POST', headers: JSON_HEADERS,
+        body: JSON.stringify({ student_id: id, total_count: total })
+      });
+    });
   });
 }
 
