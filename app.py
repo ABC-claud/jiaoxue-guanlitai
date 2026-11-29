@@ -128,12 +128,8 @@ def api_not_found(error):
     return error
 
 
-@app.route('/api/health')
-def health():
-    return jsonify({'status': 'ok'})
-
-
 @app.route('/')
+
 def index():
     return send_from_directory(app.root_path, 'index.html')
 
@@ -194,6 +190,47 @@ def api_changelog():
                     'updated_at': datetime.fromtimestamp(os.path.getmtime(path))
                                           .strftime('%Y-%m-%d %H:%M'),
                     'size': os.path.getsize(path)})
+
+
+# 进程「跑的是不是磁盘上这份代码」自证用。
+# 2026-11-29 两次真实故障（作业状态少「今日布置」、/api/self-recruit/renewals 404）
+# 都不是代码错，而是 5010 端口上那个进程还在跑改造前的 app.py。
+# 光靠人记「改完要重启」一定复发，所以把「代码比进程新」做成接口能查、启动能拦。
+APP_VERSION = '0.3.1'
+_PROCESS_STARTED_AT = time.time()
+
+
+def _code_mtime():
+    """需要重启才生效的源码的最新修改时间。
+
+    只算 .py：js/html/css 由 send_from_directory 每次从磁盘读，改完刷新页面就生效，
+    算进来会把「改了样式」误判成「跑的是旧代码」，天天误报。
+    """
+    latest = 0.0
+    try:
+        for fn in os.listdir(app.root_path):
+            if fn.endswith('.py'):
+                latest = max(latest, os.path.getmtime(os.path.join(app.root_path, fn)))
+    except OSError:
+        return 0.0
+    return latest
+
+
+@app.route('/api/health')
+def api_health():
+    """服务自检：版本、进程启动时间、代码更新时间，以及两者是否倒挂。"""
+    code_mtime = _code_mtime()
+    stale = code_mtime > _PROCESS_STARTED_AT + 1  # 1s 容差，避开同秒写入的抖动
+    return jsonify({
+        'status': 'ok',
+        'version': APP_VERSION,
+        'started_at': datetime.fromtimestamp(_PROCESS_STARTED_AT).strftime('%Y-%m-%d %H:%M:%S'),
+        'code_updated_at': (datetime.fromtimestamp(code_mtime).strftime('%Y-%m-%d %H:%M:%S')
+                            if code_mtime else None),
+        'stale': stale,
+        'hint': ('磁盘上的代码比当前进程新，页面可能仍是旧行为，请关闭窗口重跑 run.cmd'
+                 if stale else '进程与磁盘代码一致'),
+    })
 
 
 @app.route('/api/dashboard')

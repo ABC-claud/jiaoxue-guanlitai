@@ -113,6 +113,14 @@ function renderCards() {
 function renderRenewals() {
   if (!state.renewals) return;
   const body = document.getElementById('renewal-body');
+  if (state.renewals._error) {
+    // 续报只是其中一个页签，它拿不到数据不能让整页陪葬
+    body.innerHTML = '<tr><td colspan="4" class="empty">续报数据加载失败：' +
+      escapeHtml(state.renewals._error) + '；学生与销课数据不受影响</td></tr>';
+    document.getElementById('renewal-total-count').textContent = '—';
+    document.getElementById('renewal-total-amount').textContent = '—';
+    return;
+  }
   if (!state.renewals.items.length) {
     body.innerHTML = '<tr><td colspan="4" class="empty">暂无自招学生</td></tr>';
   } else {
@@ -136,12 +144,19 @@ function renderRenewals() {
 
 async function load() {
   document.getElementById('app-error').textContent = '';
-  const result = await Promise.all([
+  // 两个接口分开结算：续报接口缺失/报错时，学生列表与概览照常渲染。
+  // 2026-11-29 那次「操作失败：接口不存在 /api/self-recruit/renewals」，
+  // 根因是服务跑旧代码（无该路由），但 Promise.all 把单点失败放大成了整页白屏。
+  const settled = await Promise.allSettled([
     api('/api/self-recruit/summary'),
     api('/api/self-recruit/renewals')
   ]);
-  state.data = result[0];
-  state.renewals = result[1];
+  if (settled[0].status === 'rejected') throw settled[0].reason;
+  state.data = settled[0].value;
+  state.renewals = settled[1].status === 'fulfilled'
+    ? settled[1].value
+    : { items: [], totals: { students: 0, total_count: 0, total_amount: 0 },
+        _error: settled[1].reason.message };
   renderThreshold();
   renderOverview();
   renderCards();

@@ -8,6 +8,10 @@ data/teaching_*.db
 data/backups/
 data/*.png
 
+# 讲义照片与导出的周报 HTML：都含学生姓名等个人信息，绝不能进远端仓库
+data/uploads/
+data/exports/
+
 # 系统/编辑器
 .DS_Store
 Thumbs.db
