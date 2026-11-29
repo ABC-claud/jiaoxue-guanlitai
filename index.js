@@ -51,14 +51,25 @@ function renderToday(d) {
 
 function renderMetrics(d) {
   const m = d.metrics;
+  const shortDate = function (s) {
+    const p = String(s || '').split('-');
+    return p.length >= 3 ? (p[1] + '/' + p[2]) : '';
+  };
+  const todaySub = m.today_cancelled
+    ? ('另有 ' + m.today_cancelled + ' 节请假/取消')
+    : (m.today_lessons === 0
+      ? '今天没有要上的课'
+      : '按开始时间排序，见下方今日课表');
   const cards = [
-    { label: '今日排课', value: m.today_lessons + ' 节', cls: '',
-      sub: m.today_cancelled ? ('另有 ' + m.today_cancelled + ' 节请假/取消') : '' },
-    { label: '本周完成课时', value: m.week_hours + ' h', cls: '' },
+    { label: '今日排课', value: m.today_lessons + ' 节', cls: '', sub: todaySub },
+    { label: '本周完成课时', value: m.week_hours + ' h', cls: '',
+      sub: shortDate(d.week[0]) + ' ~ ' + shortDate(d.week[1]) },
     { label: '待补作业', value: m.pending_homework + ' 条',
-      cls: m.pending_homework ? 'warn' : '' },
+      cls: m.pending_homework ? 'warn' : 'ok',
+      sub: m.pending_homework ? '点下方「作业未完成」处理' : '全部已完成' },
     { label: '续费预警', value: m.renewal_warnings + ' 人',
-      cls: m.renewal_warnings ? 'danger' : '' },
+      cls: m.renewal_warnings ? 'danger' : 'ok',
+      sub: m.renewal_warnings ? '剩余课时低于阈值' : '课时充足' },
   ];
   document.getElementById('metrics-box').innerHTML = cards.map(function (c) {
     return '<div class="metric ' + c.cls + '"><span>' + c.label + '</span>' +
@@ -118,6 +129,17 @@ function renderWeek(d) {
     return;
   }
   let html = '';
+  let emptyStart = -1;
+  let emptyEnd = -1;
+  function flushEmpty() {
+    if (emptyStart < 0) return;
+    const label = emptyStart === emptyEnd
+      ? WEEKDAYS[emptyStart]
+      : WEEKDAYS[emptyStart] + ' ~ ' + WEEKDAYS[emptyEnd];
+    html += '<div class="empty">' + label + ' 无课</div>';
+    emptyStart = -1;
+    emptyEnd = -1;
+  }
   for (let i = 0; i < 7; i++) {
     const day = d.week[0];
     const dt = new Date(day + 'T00:00:00');
@@ -125,10 +147,16 @@ function renderWeek(d) {
     const ds = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') +
       '-' + String(dt.getDate()).padStart(2, '0');
     const items = d.week_schedule.filter(function (x) { return x.date === ds; });
+    if (!items.length) {
+      if (emptyStart < 0) emptyStart = i;
+      emptyEnd = i;
+      continue;
+    }
+    flushEmpty();
     html += '<div class="day-title">' + WEEKDAYS[i] + ' ' + ds + '</div>';
-    html += items.length ? items.map(scheduleRow).join('')
-      : '<div class="empty">无</div>';
+    html += items.map(scheduleRow).join('');
   }
+  flushEmpty();
   box.innerHTML = html;
 }
 
