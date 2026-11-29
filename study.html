@@ -14,6 +14,31 @@
   .field.full { grid-column: 1 / -1; }
   .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
 
+  /* 表单分区：小标题沿用字段标签的字号/颜色/字重，不新造标题层级 */
+  .form-section + .form-section { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .group-title { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 10px; }
+
+  /* 原生折叠：讲义照片 / 常用语 */
+  .fold {
+    border: 1px solid var(--line); border-radius: 9px;
+    background: #f9fafb; padding: 6px 8px;
+  }
+  .fold > summary {
+    display: flex; align-items: center; gap: 6px;
+    list-style: none; cursor: pointer; line-height: 1.4;
+    font-size: 12px; color: var(--muted); font-weight: 600;
+  }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::before {
+    content: ''; flex: 0 0 auto;
+    border-left: 4px solid var(--muted);
+    border-top: 3px solid transparent; border-bottom: 3px solid transparent;
+    transition: transform .15s;
+  }
+  .fold[open] > summary::before { transform: rotate(90deg); }
+  .fold > summary .badge { margin-left: auto; }
+  .fold-body { padding-top: 6px; }
+
   /* 课程名联想 */
   .course-wrap { position: relative; }
   .suggest {
@@ -120,61 +145,82 @@
       <button id="cancel-edit" style="display:none">取消编辑</button>
     </div>
     <form id="record-form">
-      <div class="form-grid">
-        <div class="field">
-          <label for="sr-date">日期</label>
-          <input id="sr-date" type="date" required>
-        </div>
-        <div class="field">
-          <label for="sr-student-search">学生（输入姓名搜索）</label>
-          <div class="combo-wrap">
-            <input id="sr-student-search" type="text" placeholder="输入姓名，点选或回车选中" autocomplete="off" style="width:100%">
-            <input id="sr-student" type="hidden" value="">
-            <div id="sr-student-suggest" class="suggest"></div>
+      <div class="form-section">
+        <div class="group-title">课程信息</div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="sr-date">日期</label>
+            <input id="sr-date" type="date" required>
+          </div>
+          <div class="field">
+            <label for="sr-student-search">学生（输入姓名搜索）</label>
+            <div class="combo-wrap">
+              <input id="sr-student-search" type="text" placeholder="输入姓名，点选或回车选中" autocomplete="off" style="width:100%">
+              <input id="sr-student" type="hidden" value="">
+              <div id="sr-student-suggest" class="suggest"></div>
+            </div>
+          </div>
+          <div class="field full" id="sr-source-wrap" style="display:none">
+            <label for="sr-source">来源排课（机构）</label>
+            <input id="sr-source" disabled style="width:100%">
+            <span class="hint" style="margin-top:2px">学习记录不存机构字段，此项仅作来源参考，不随记录保存。</span>
+          </div>
+          <div class="field full">
+            <label for="sr-course">课程名称（搜索课程目录）</label>
+            <div class="course-wrap">
+              <input id="sr-course" placeholder="输入课程名关键字，例如：钢琴" autocomplete="off" style="width:100%" required>
+              <div id="course-suggest" class="suggest"></div>
+            </div>
+          </div>
+          <div class="field full">
+            <div class="inline" style="justify-content:space-between">
+              <label for="sr-content">课程内容（选中课程后自动带出标准内容，可修改）</label>
+              <button type="button" data-phrase-kind="content">添加为常用语</button>
+            </div>
+            <textarea id="sr-content" placeholder="选中课程后自动填入，可在此基础上修改；保存以修改版为准"></textarea>
+            <details class="fold" id="phrase-content-fold">
+              <summary>常用语（最近使用，点开可一键填入）</summary>
+              <div class="fold-body"><div id="phrase-content" class="phrase-box"></div></div>
+            </details>
           </div>
         </div>
-        <div class="field full" id="sr-source-wrap" style="display:none">
-          <label for="sr-source">来源排课（机构）</label>
-          <input id="sr-source" disabled style="width:100%">
-          <span class="hint" style="margin-top:2px">学习记录不存机构字段，此项仅作来源参考，不随记录保存。</span>
-        </div>
-        <div class="field full">
-          <label for="sr-course">课程名称（搜索课程目录）</label>
-          <div class="course-wrap">
-            <input id="sr-course" placeholder="输入课程名关键字，例如：钢琴" autocomplete="off" style="width:100%" required>
-            <div id="course-suggest" class="suggest"></div>
+      </div>
+      <div class="form-section">
+        <div class="group-title">作业与附件</div>
+        <div class="form-grid">
+          <div class="field full">
+            <div class="inline" style="justify-content:space-between">
+              <label for="sr-homework">作业内容</label>
+              <button type="button" data-phrase-kind="homework">添加为常用语</button>
+            </div>
+            <textarea id="sr-homework" placeholder="本次作业内容"></textarea>
+            <details class="fold" id="phrase-homework-fold">
+              <summary>常用语（最近使用，点开可一键填入）</summary>
+              <div class="fold-body"><div id="phrase-homework" class="phrase-box"></div></div>
+            </details>
           </div>
-        </div>
-        <div class="field full">
-          <div class="inline" style="justify-content:space-between">
-            <label for="sr-content">课程内容（选中课程后自动带出标准内容，可修改）</label>
-            <button type="button" data-phrase-kind="content">添加为常用语</button>
+          <div class="field">
+            <label for="sr-status">作业状态</label>
+            <select id="sr-status">
+              <option value="全部完成">全部完成</option>
+              <option value="部分完成">部分完成</option>
+              <option value="没有写">没有写</option>
+              <option value="今日布置">今日布置</option>
+            </select>
           </div>
-          <textarea id="sr-content" placeholder="选中课程后自动填入，可在此基础上修改；保存以修改版为准"></textarea>
-          <div id="phrase-content" class="phrase-box"></div>
-        </div>
-        <div class="field full">
-          <label for="sr-photo-file">讲义照片（可多张）</label>
-          <input id="sr-photo-file" type="file" accept="image/*" multiple>
-          <div id="sr-photo-preview" class="photo-grid"></div>
-          <span class="hint" style="margin-top:2px">图片保存到服务器 data/uploads/，数据库只存相对路径；编辑记录时可取回。</span>
-        </div>
-        <div class="field full">
-          <div class="inline" style="justify-content:space-between">
-            <label for="sr-homework">作业内容</label>
-            <button type="button" data-phrase-kind="homework">添加为常用语</button>
+          <div class="field full">
+            <details class="fold" id="sr-photo-fold">
+              <summary>
+                <span id="sr-photo-summary">讲义照片（可选）</span>
+                <span class="badge st-plan" id="sr-photo-count" style="display:none"></span>
+              </summary>
+              <div class="fold-body">
+                <input id="sr-photo-file" type="file" accept="image/*" multiple>
+                <div id="sr-photo-preview" class="photo-grid"></div>
+                <span class="hint" style="margin-top:2px">图片保存到服务器 data/uploads/，数据库只存相对路径；编辑记录时可取回。</span>
+              </div>
+            </details>
           </div>
-          <textarea id="sr-homework" placeholder="本次作业内容"></textarea>
-          <div id="phrase-homework" class="phrase-box"></div>
-        </div>
-        <div class="field">
-          <label for="sr-status">作业状态</label>
-          <select id="sr-status">
-            <option value="全部完成">全部完成</option>
-            <option value="部分完成">部分完成</option>
-            <option value="没有写">没有写</option>
-            <option value="今日布置">今日布置</option>
-          </select>
         </div>
       </div>
       <div style="margin-top:16px">
@@ -209,5 +255,36 @@
   </section>
 </main>
 <script src="/study.js"></script>
+<script>
+(function () {
+  // 只驱动两处折叠区的摘要展示，不触碰 study.js 的取值/提交/编辑回填逻辑
+  var photoFold = document.getElementById('sr-photo-fold');
+  var photoSummary = document.getElementById('sr-photo-summary');
+  var photoCount = document.getElementById('sr-photo-count');
+  var preview = document.getElementById('sr-photo-preview');
+  function syncPhoto() {
+    var n = preview.querySelectorAll('.photo-item').length;
+    photoSummary.textContent = n ? ('讲义照片（已选 ' + n + ' 张）') : '讲义照片（可选）';
+    photoCount.textContent = n + ' 张';
+    photoCount.style.display = n ? '' : 'none';
+    if (n && !photoFold.open) photoFold.open = true; // 有图自动展开，编辑回填时同样生效
+  }
+  if (preview && photoFold && photoSummary && photoCount) {
+    new MutationObserver(syncPhoto).observe(preview, { childList: true });
+    syncPhoto();
+  }
+
+  ['content', 'homework'].forEach(function (kind) {
+    var fold = document.getElementById('phrase-' + kind + '-fold');
+    var box = document.getElementById('phrase-' + kind);
+    if (!fold || !box) return;
+    function syncPhrase() {
+      if (box.children.length && !fold.open) fold.open = true; // 有常用语自动展开
+    }
+    new MutationObserver(syncPhrase).observe(box, { childList: true });
+    syncPhrase();
+  });
+})();
+</script>
 </body>
 </html>
