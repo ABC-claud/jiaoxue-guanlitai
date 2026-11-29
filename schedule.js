@@ -27,7 +27,10 @@ const state = {
   weekStart: null,
   institutions: [],
   students: [],
-  salaryWindow: 'month',
+  // 统计窗口默认「本年」（对应飞书需求：本年 + 1-12 月可选）
+  salaryWindow: 'year',
+  salaryMonth: null,
+  homeroomCandidates: [],
   editing: null,
   weekItems: []
 };
@@ -113,11 +116,15 @@ function syncInstForStudent() {
 }
 
 async function loadBase() {
-  const pair = await Promise.all([api('/api/institutions'), api('/api/students')]);
+  const pair = await Promise.all([
+    api('/api/institutions'), api('/api/students'), api('/api/homeroom-candidates')
+  ]);
   state.institutions = pair[0];
   state.students = pair[1];
+  state.homeroomCandidates = pair[2].candidates || [];
   renderInstPanel();
   renderStudentList();
+  renderHomeroomCandidates();
   fillSelects();
 }
 
@@ -210,11 +217,100 @@ async function deleteInstitution(id) {
 // 学生画像的副行文案：只拼有值的项，全空时不占位
 function stuSubline(s) {
   const parts = [];
+  if (s.enroll_year) parts.push(s.enroll_year);
+  if (s.class_type) parts.push(s.class_type);
   if (s.grade) parts.push(s.grade);
   if (s.school) parts.push(s.school);
   if (s.gender && s.gender !== '未填写') parts.push(s.gender);
   if (s.score != null && s.score !== '') parts.push(s.score + ' 分');
+  if (s.homeroom) parts.push('班主任 ' + s.homeroom);
+  if (s.friend_status) parts.push('好友 ' + s.friend_status);
   return parts.join(' · ');
+}
+
+// 班主任候选：录入学生时后端自动积累，这里只负责展示与删除
+function renderHomeroomCandidates() {
+  const box = document.getElementById('homeroom-chips');
+  const dl = document.getElementById('homeroom-options');
+  if (!box || !dl) return;
+  const names = state.homeroomCandidates;
+  dl.innerHTML = names.map(function (n) {
+    return '<option value="' + escapeHtml(n) + '"></option>';
+  }).join('');
+  box.innerHTML = names.length
+    ? names.map(function (n) {
+        return '<span class="homeroom-chip">' + escapeHtml(n) +
+          '<button type="button" data-homeroom-del="' + escapeHtml(n) +
+          '" title="删除候选">×</button></span>';
+      }).join('')
+    : '<span class="hint">暂无候选，录入学生时填入班主任名字即自动积累</span>';
+  Array.prototype.forEach.call(box.querySelectorAll('[data-homeroom-del]'), function (btn) {
+    btn.addEventListener('click', async function () {
+      const name = btn.getAttribute('data-homeroom-del');
+      if (!window.confirm('删除班主任候选「' + name + '」？已录入学生身上的名字不受影响。')) return;
+      try {
+        await api('/api/homeroom-candidates?name=' + encodeURIComponent(name), {
+          method: 'DELETE'
+        });
+        await loadBase();
+      } catch (err) { showError(err); }
+    });
+  });
+}
+
+// 课程名联想：直接查课程目录（/api/courses/search），点选即回填课程名
+function bindCourseSearch(inputId, suggestId) {
+  const input = document.getElementById(inputId);
+  const box = document.getElementById(suggestId);
+  if (!input || !box) return;
+  let timer = null;
+  let seq = 0;
+
+  function hide() { box.hidden = true; box.innerHTML = ''; }
+
+  async function search() {
+    const q = input.value.trim();
+    const my = ++seq;
+    try {
+      const list = await api('/api/courses/search?q=' + encodeURIComponent(q));
+      if (my !== seq) return;   // 输入已经变了，丢弃旧结果
+      if (!list.length) {
+        box.innerHTML = '<div class="cs-empty">' +
+          (q ? '课程目录没有匹配项，可直接输入这个名称' : '课程目录为空，可直接输入课程名') +
+          '</div>';
+      } else {
+        box.innerHTML = list.map(function (c) {
+          return '<button type="button" data-course="' + escapeHtml(c.name) + '">' +
+            escapeHtml(c.name) + '</button>';
+        }).join('');
+        Array.prototype.forEach.call(box.querySelectorAll('[data-course]'), function (b) {
+          // 先于 blur 回填，避免点选项时输入被判为空
+          b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+          b.addEventListener('click', function () {
+            input.value = b.getAttribute('data-course');
+            hide();
+            if (inputId === 'f-course') syncHoursFromTime();
+          });
+        });
+      }
+      box.hidden = false;
+    } catch (err) { hide(); }   // 搜索失败不挡住手工录入
+  }
+
+  input.addEventListener('input', function () {
+    clearTimeout(timer);
+    timer = setTimeout(search, 160);
+  });
+  input.addEventListener('focus', function () {
+    clearTimeout(timer);
+    timer = setTimeout(search, 80);
+  });
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !box.hidden) { hide(); e.stopPropagation(); }
+  });
+  document.addEventListener('click', function (e) {
+    if (e.target !== input && e.target !== box && !box.contains(e.target)) hide();
+  });
 }
 
 function renderStudentList() {
@@ -251,40 +347,58 @@ function startStudentEdit(id) {
   const stu = state.students.filter(function (x) { return x.id === id; })[0];
   const row = document.querySelector('[data-stu="' + id + '"]');
   if (!stu || !row) return;
-  const genders = ['未填写', '男', '女'].map(function (g) {
-    return '<option value="' + g + '"' +
-      ((stu.gender || '未填写') === g ? ' selected' : '') + '>' + g + '</option>';
-  }).join('');
+  function options(values, labels, current) {
+    return values.map(function (v, i) {
+      return '<option value="' + escapeHtml(v) + '"' +
+        ((current || '') === v ? ' selected' : '') + '>' +
+        escapeHtml(labels ? labels[i] : v) + '</option>';
+    }).join('');
+  }
+  const genderOpts = options(['未填写', '男', '女'], null, stu.gender || '未填写');
+  const classOpts = options(['', '1V1', '1V2', '1V3', '1V多'],
+    ['班型', '1V1', '1V2', '1V3', '1V多'], stu.class_type || '');
+  const friendOpts = options(['否', '是'], ['好友：否', '好友：是'],
+    stu.friend_status || '否');
   row.classList.add('editing');
   row.innerHTML = '' +
-    '<input class="stu-input" maxlength="30" value="' + escapeHtml(stu.name) + '" placeholder="姓名">' +
-    '<input class="stu-input sm" maxlength="10" value="' + escapeHtml(stu.grade || '') +
+    '<input class="stu-input" data-f="name" maxlength="30" value="' + escapeHtml(stu.name) + '" placeholder="姓名">' +
+    '<input class="stu-input sm" data-f="enroll_year" maxlength="10" value="' + escapeHtml(stu.enroll_year || '') + '" placeholder="届">' +
+    '<select class="stu-input sm" data-f="class_type" title="班型">' + classOpts + '</select>' +
+    '<input class="stu-input sm" data-f="grade" maxlength="10" value="' + escapeHtml(stu.grade || '') +
     '" placeholder="年级" list="grade-options">' +
-    '<input class="stu-input sm" maxlength="30" value="' + escapeHtml(stu.school || '') +
+    '<input class="stu-input sm" data-f="school" maxlength="30" value="' + escapeHtml(stu.school || '') +
     '" placeholder="学校">' +
-    '<select class="stu-input sm" title="性别">' + genders + '</select>' +
-    '<input class="stu-input sm" type="number" step="0.5" value="' +
+    '<select class="stu-input sm" data-f="gender" title="性别">' + genderOpts + '</select>' +
+    '<input class="stu-input sm" data-f="score" type="number" step="0.5" value="' +
     (stu.score == null ? '' : escapeHtml(stu.score)) + '" placeholder="分数">' +
+    '<input class="stu-input sm" data-f="homeroom" maxlength="30" value="' + escapeHtml(stu.homeroom || '') +
+    '" placeholder="班主任" list="homeroom-options">' +
+    '<select class="stu-input sm" data-f="friend_status" title="好友状态">' + friendOpts + '</select>' +
     '<span class="stu-grow"></span>' +
     '<button type="button" data-stu-save>保存</button>' +
     '<button type="button" data-stu-cancel>取消</button>';
   const inputs = row.querySelectorAll('input, select');
-  const nameInput = inputs[0];
+  const nameInput = row.querySelector('[data-f="name"]');
   nameInput.focus();
   nameInput.select();
+  function val(f) { return row.querySelector('[data-f="' + f + '"]').value; }
   const save = row.querySelector('[data-stu-save]');
   save.addEventListener('click', async function () {
-    const name = inputs[0].value.trim();
+    const name = val('name').trim();
     if (!name) { showError(new Error('学生姓名不能为空')); return; }
     try {
       await api('/api/students/' + id, {
         method: 'PUT', headers: JSON_HEADERS,
         body: JSON.stringify({
           name: name,
-          grade: inputs[1].value.trim(),
-          school: inputs[2].value.trim(),
-          gender: inputs[3].value,
-          score: inputs[4].value.trim()
+          enroll_year: val('enroll_year').trim(),
+          class_type: val('class_type'),
+          grade: val('grade').trim(),
+          school: val('school').trim(),
+          gender: val('gender'),
+          score: val('score').trim(),
+          homeroom: val('homeroom').trim(),
+          friend_status: val('friend_status')
         })
       });
       await loadBase();
@@ -593,13 +707,16 @@ async function deleteItem(it) {
 
 async function renderSalary() {
   const now = new Date();
-  const url = '/api/salary/summary?window=' + state.salaryWindow +
-    '&year=' + now.getFullYear() + '&month=' + (now.getMonth() + 1);
+  let url = '/api/salary/summary?window=' + state.salaryWindow +
+    '&year=' + now.getFullYear();
+  if (state.salaryWindow === 'month' && state.salaryMonth) {
+    url += '&month=' + state.salaryMonth;
+  }
   const d = await api(url);
   const box = document.getElementById('salary-body');
   let html = '<div class="salary-total">' +
     '<div><span>窗口 / 区间</span><strong style="font-size:15px">' +
-    (d.window === 'month' ? '本月' : '本年') + ' ' + d.period + '</strong></div>' +
+    (d.window === 'month' ? d.period : '本年 ' + d.period) + '</strong></div>' +
     '<div><span>完成课时合计</span><strong>' + d.total_hours + ' h</strong></div>' +
     '<div><span>工资总额</span><strong>¥' + d.total_salary + '</strong></div>' +
     '</div>';
@@ -758,8 +875,61 @@ function syncHoursFromTime() {
   box.title = '课时由起止时段自动计算，清空时段后可手填';
 }
 
+// 统计窗口：本年 + 1-12 月，默认本年；点按钮展开，选中后收起
+function bindSalaryWindow() {
+  const btn = document.getElementById('salary-window-btn');
+  const menu = document.getElementById('salary-window-menu');
+  if (!btn || !menu) return;
+  const values = [['year', 0, '本年']];
+  for (let m = 1; m <= 12; m++) values.push(['month', m, m + '月']);
+  menu.innerHTML = values.map(function (v) {
+    return '<button type="button" data-window="' + v[0] + '" data-month="' + v[1] +
+      '" data-key="' + v[0] + '-' + v[1] + '">' + v[2] + '</button>';
+  }).join('');
+  function currentKey() {
+    return state.salaryWindow + '-' +
+      (state.salaryWindow === 'month' ? state.salaryMonth : 0);
+  }
+  function apply() {
+    const v = values.filter(function (x) {
+      return x[0] === state.salaryWindow &&
+        (x[0] === 'year' || x[1] === state.salaryMonth);
+    })[0];
+    btn.textContent = '统计窗口：' + (v ? v[2] : '本年') + ' ▾';
+    Array.prototype.forEach.call(menu.querySelectorAll('[data-key]'), function (b) {
+      if (b.getAttribute('data-key') === currentKey()) b.classList.add('active');
+      else b.classList.remove('active');
+    });
+  }
+  btn.addEventListener('click', function () {
+    menu.hidden = !menu.hidden;
+    btn.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+  });
+  Array.prototype.forEach.call(menu.querySelectorAll('button'), function (b) {
+    b.addEventListener('click', function () {
+      state.salaryWindow = b.getAttribute('data-window');
+      state.salaryMonth = state.salaryWindow === 'month'
+        ? Number(b.getAttribute('data-month')) : null;
+      menu.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      apply();
+      renderSalary().catch(showError);
+    });
+  });
+  document.addEventListener('click', function (e) {
+    if (e.target !== btn && e.target !== menu && !menu.contains(e.target)) {
+      menu.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  apply();
+}
+
 function bindEvents() {
   bindTimeInputs();
+  bindCourseSearch('f-course', 'f-course-suggest');
+  bindCourseSearch('e-course', 'e-course-suggest');
+  bindSalaryWindow();
   document.getElementById('f-student').addEventListener('change', syncInstForStudent);
   document.getElementById('f-start').addEventListener('input', syncHoursFromTime);
   document.getElementById('f-end').addEventListener('input', syncHoursFromTime);
@@ -816,7 +986,11 @@ function bindEvents() {
           grade: document.getElementById('student-grade').value.trim(),
           school: document.getElementById('student-school').value.trim(),
           gender: document.getElementById('student-gender').value,
-          score: document.getElementById('student-score').value.trim()
+          score: document.getElementById('student-score').value.trim(),
+          enroll_year: document.getElementById('student-enroll-year').value.trim(),
+          class_type: document.getElementById('student-class-type').value,
+          homeroom: document.getElementById('student-homeroom').value.trim(),
+          friend_status: document.getElementById('student-friend-status').value
         })
       });
       e.target.reset();
@@ -868,16 +1042,6 @@ function bindEvents() {
     } catch (err) { showError(err); }
   });
 
-  Array.prototype.forEach.call(document.querySelectorAll('[data-window]'), function (b) {
-    b.addEventListener('click', function () {
-      state.salaryWindow = b.getAttribute('data-window');
-      Array.prototype.forEach.call(document.querySelectorAll('[data-window]'), function (x) {
-        if (x === b) x.classList.add('active');
-        else x.classList.remove('active');
-      });
-      renderSalary().catch(showError);
-    });
-  });
 }
 
 // 区块显隐切换：默认收起，按钮文字随状态在「显示/隐藏」之间切换。
@@ -896,6 +1060,7 @@ function bindBlockToggle(btnId, boxId) {
 }
 
 bindBlockToggle('inst-block-toggle', 'inst-block');
+bindBlockToggle('salary-block-toggle', 'salary-block');
 
 async function init() {
   state.weekStart = mondayOf(new Date());
