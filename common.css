@@ -93,6 +93,12 @@ input, select, textarea {
   font: inherit; color: var(--ink); background: #fff;
   border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
 }
+/* 键盘焦点可见：页面自定义边框会盖掉浏览器默认虚线框，显式画一圈 */
+button:focus-visible, a:focus-visible, input:focus-visible,
+select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* ---------- 状态徽标：排课四态 / 作业三态 / 预警两级 ---------- */
 .badge {
@@ -119,6 +125,39 @@ input, select, textarea {
 .row .main { font-weight: 600; }
 .row .meta { color: var(--muted); font-size: 12px; }
 .row .grow { flex: 1 1 auto; }
+
+/* ---------- 行内成对操作：改/删分离，破坏性操作不贴着修改 ---------- */
+/* 页面把列表容器或操作容器加 class=row-actions；JS 生成的行内操作组用同名类兜底 */
+.row-actions,
+.topic-acts, .grp-acts, .item .acts,
+.inst-actions, .stu-row, .cc-group,
+.stu-actions, .teacher-actions { gap: 10px; }
+
+/* 触屏没有 hover：操作按钮常显，避免「hover 才显形」等于点不到 */
+@media (hover: none) {
+  .row-actions, .item .acts { opacity: 1 !important; }
+}
+
+/* 破坏性按钮前加 1px 竖线；仅当它不是同组第一个按钮时才分隔 */
+.row-actions button + button.danger,
+.topic-acts button + button.danger,
+.grp-acts button + button.danger,
+.item .acts button + button.danger,
+.inst-actions button + button.danger,
+.stu-row button + button.danger,
+.cc-group button + button.danger,
+.stu-actions button + button[data-action="del"],
+.teacher-actions button + button.danger,
+.data-table td > button + button.danger,
+.data-table td > button + button[data-action="del"] {
+  border-left: 1px solid var(--line);
+  padding-left: 9px;
+}
+/* 表格单元格不是 flex，用 margin 补出同样的 10px 间距 */
+.data-table td > button + button.danger,
+.data-table td > button + button[data-action="del"] { margin-left: 10px; }
+/* 未带 danger 类的删除按钮（自招卡片）同样只在 hover 时变红 */
+button[data-action="del"]:hover { border-color: #dc2626; color: #dc2626; }
 
 .empty { color: #b0b6c2; font-size: 12px; padding: 14px 4px; text-align: center; }
 

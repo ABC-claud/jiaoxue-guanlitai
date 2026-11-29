@@ -25,7 +25,7 @@
   .teacher-name { font-size: 16px; font-weight: 700; }
   .teacher-meta { color: var(--muted); font-size: 12px; margin: 8px 0 6px; line-height: 1.8; }
   .teacher-intro { color: #4b5563; font-size: 12px; margin: 6px 0 10px; word-break: break-word; }
-  .teacher-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .teacher-actions { display: flex; flex-wrap: wrap; gap: 10px; }
   .teacher-actions button { font-size: 12px; padding: 4px 9px; }
 
   /* ---------- 表格 ---------- */
@@ -126,7 +126,7 @@
         <button type="button" id="teacher-add" class="primary">新增代课老师</button>
         <button type="button" id="teacher-refresh">刷新</button>
       </div>
-      <div id="teacher-list" class="teacher-list"></div>
+      <div id="teacher-list" class="teacher-list row-actions"></div>
     </div>
 
     <div id="panel-enrollments" class="tab-panel" hidden>
@@ -138,7 +138,7 @@
         <button type="button" id="enr-refresh">刷新</button>
       </div>
       <div class="table-scroll">
-        <table class="data-table">
+        <table class="data-table rows-hover">
           <thead><tr>
             <th>姓名</th><th>性别</th><th>学科</th><th>代课时费</th><th>报课次数</th>
             <th>利润(课次)</th><th>学校</th><th>届</th><th>年级</th><th>班型</th>
@@ -193,7 +193,7 @@
         <button type="button" id="sch-refresh">刷新</button>
       </div>
       <div class="table-scroll">
-        <table class="data-table">
+        <table class="data-table rows-hover">
           <thead><tr>
             <th>学生</th><th>学科</th><th>代课老师</th><th>日期</th><th>时段</th>
             <th>课时</th><th>状态</th><th>利润(课次)</th><th>操作</th>

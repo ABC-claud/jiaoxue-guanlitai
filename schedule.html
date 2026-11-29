@@ -29,7 +29,7 @@
     flex: 1 1 auto; min-width: 0; width: auto; font: inherit; padding: 4px 7px;
     border: 1px solid var(--accent); border-radius: 7px;
   }
-  .inst-row .inst-actions { display: flex; gap: 5px; flex: 0 0 auto; }
+  .inst-row .inst-actions { display: flex; gap: 10px; flex: 0 0 auto; }
   .inst-row .inst-actions button { font-size: 12px; padding: 4px 11px; }
   .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex: none; }
   form.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -57,14 +57,14 @@
   .cc-inst { font-size: 12px; font-weight: 600; margin-top: 5px; }
   .cc-meta { font-size: 11px; color: #4b5563; margin-top: 3px; word-break: break-all; }
   .cc-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-  .cc-group { display: flex; gap: 5px; flex: 0 0 auto; }
+  .cc-group { display: flex; gap: 10px; flex: 0 0 auto; }
   /* 7 列时每列只有 190px 左右，4 个按钮挤在一行会把文字压成竖排，必须允许换行 */
   .cc-actions button { font-size: 11px; padding: 3px 7px; white-space: nowrap; flex: 0 0 auto; }
 
   /* ---------- 学生行内改名/删除 ---------- */
   .stu-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
   .stu-row {
-    display: flex; align-items: center; gap: 6px;
+    display: flex; align-items: center; gap: 10px;
     background: #f9fafb; border: 1px solid var(--line);
     border-radius: 9px; padding: 5px 9px; font-size: 13px;
   }
@@ -208,7 +208,7 @@
   <div class="setup-grid">
     <section class="card setup-col">
       <h3 class="setup-title">机构与课时费</h3>
-      <div id="inst-list" class="inst-list"></div>
+      <div id="inst-list" class="inst-list row-actions"></div>
       <form id="inst-form" class="inline">
         <input id="inst-name" placeholder="机构名称" required>
         <input id="inst-rate" type="number" min="0" step="1" value="200" title="课时费 元/小时">
@@ -217,7 +217,7 @@
     </section>
     <section class="card setup-col">
       <h3 class="setup-title">学生与档案</h3>
-      <div id="student-list" class="stu-list"></div>
+      <div id="student-list" class="stu-list row-actions"></div>
       <form id="student-form" class="stu-form">
         <fieldset class="form-group">
           <legend>基本信息（必填仅姓名）</legend>
@@ -273,7 +273,7 @@
       <button id="this-week">本周</button>
       <button id="next-week">下一周</button>
     </div>
-    <div id="week-grid" class="week-grid"></div>
+    <div id="week-grid" class="week-grid row-actions"></div>
     <div id="add-lesson" style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
       <h3 style="font-size:14px;margin:0 0 10px">新增一节课</h3>
       <form id="add-form" class="inline">
@@ -309,7 +309,7 @@
         <button type="button" id="salary-window-btn" aria-expanded="false">统计窗口：本年 ▾</button>
         <div id="salary-window-menu" class="window-menu" hidden></div>
       </div>
-      <div id="salary-body"></div>
+      <div id="salary-body" class="rows-hover"></div>
     </div>
   </section>
 </main>

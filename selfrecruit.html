@@ -46,7 +46,7 @@
     padding: 4px 8px; margin-bottom: 5px;
   }
   .enroll-row button { font-size: 11px; padding: 2px 7px; margin-left: auto; }
-  .stu-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .stu-actions { display: flex; flex-wrap: wrap; gap: 10px; }
   .stu-actions button { font-size: 12px; padding: 4px 9px; }
 
   /* ---------- 添加自招学生：栅格表单 ---------- */
@@ -162,7 +162,7 @@
         <button id="refresh-btn">刷新</button>
       </div>
       <div id="overview" class="overview"></div>
-      <div id="stu-list" class="stu-list"></div>
+      <div id="stu-list" class="stu-list row-actions"></div>
       <p class="hint">
         口径：剩余课时 = 累计报课次数 − 已完成课次数（周排课表中 status=完成的课，每节扣 1 次）；
         待销课费 = 剩余课时 × 该生课时费（老数据无学生级课时费时按全局兜底）；剩余 ≤ 预警阈值触发预警（默认 3 次，可在上方调整，≤0 为已用尽/透支）。
@@ -175,7 +175,7 @@
         <h2>续报汇总</h2>
         <span class="hint">数据来自报课记录：历史多次报课累加课次与金额（课次 × 该生课时费）；点「追加报课」完成续费</span>
       </div>
-      <table class="data-table">
+      <table class="data-table rows-hover">
         <thead><tr><th>学生名字</th><th>报名课次数量</th><th>课时费总额</th><th>操作</th></tr></thead>
         <tbody id="renewal-body"></tbody>
         <tfoot><tr><td>合计</td><td id="renewal-total-count" class="num">0</td><td id="renewal-total-amount" class="num">¥0</td><td></td></tr></tfoot>
