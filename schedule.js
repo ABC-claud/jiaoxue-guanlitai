@@ -1059,7 +1059,6 @@ function bindBlockToggle(btnId, boxId) {
   btn.addEventListener('click', function () { apply(!box.hidden); });
 }
 
-bindBlockToggle('inst-block-toggle', 'inst-block');
 bindBlockToggle('salary-block-toggle', 'salary-block');
 
 async function init() {

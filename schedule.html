@@ -8,8 +8,14 @@
 <style>
   /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
 
-  /* ---------- 基础设置 ---------- */
-  .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  /* ---------- 基础设置：机构 / 学生并列两卡 ---------- */
+  .setup-grid {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+    gap: 18px; align-items: start;
+  }
+  .setup-col { min-width: 0; }
+  .setup-grid > .card { margin-bottom: 0; }
+  .setup-title { font-size: 14px; margin: 0 0 12px; }
   .inst-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
   .inst-row {
     display: flex; align-items: center; gap: 8px;
@@ -70,10 +76,17 @@
     border: 1px solid var(--accent); border-radius: 7px;
   }
   .stu-sub { color: var(--muted); font-size: 11px; margin-left: 2px; }
-  /* 添加学生：两列排，姓名与机构同排，年级学校一列、性别分数一列 */
-  .stu-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .stu-form input, .stu-form select { width: 100%; min-width: 0; box-sizing: border-box; }
-  .stu-form button { grid-column: 1 / -1; justify-self: start; }
+  /* 添加学生：两组字段 + 提交按钮；组内等宽自适应网格，窄屏自动单列 */
+  .stu-form { display: block; }
+  .form-group {
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 12px 12px; margin: 0 0 12px; min-width: 0;
+  }
+  .form-group legend { font-size: 13px; font-weight: 700; color: var(--ink); padding: 0 6px; }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+  .form-grid input, .form-grid select { width: 100%; min-width: 0; box-sizing: border-box; }
+  .form-actions { display: flex; justify-content: flex-start; }
+  .chips-label { font-size: 12px; color: var(--muted); margin: 10px 0 6px; }
   .inst-row .inst-actions, .stu-row { white-space: nowrap; }
   .stu-row .stu-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   /* 学生行内编辑：5 个字段放开换行，姓名宽、其余窄 */
@@ -166,7 +179,7 @@
 
   @media (max-width: 1000px) {
     .week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .settings-grid { grid-template-columns: 1fr; }
+    .setup-grid { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -191,63 +204,66 @@
 <main>
   <div id="app-error"></div>
 
-  <section class="card">
-    <div class="section-head"><h2>基础设置</h2><span class="hint">机构底色按 id 自动分配；课时费可直接改，改不了名字点「改」，要删点「删」</span></div>
-    <div class="settings-grid">
-      <div>
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
-          <h3 style="font-size:14px;margin:0">机构与课时费</h3>
-          <button type="button" id="inst-block-toggle" aria-expanded="false">显示</button>
-        </div>
-        <div id="inst-block" hidden>
-          <div id="inst-list" class="inst-list"></div>
-          <form id="inst-form" class="inline">
-            <input id="inst-name" placeholder="机构名称" required>
-            <input id="inst-rate" type="number" min="0" step="1" value="200" title="课时费 元/小时">
-            <button type="submit">添加机构</button>
-          </form>
-        </div>
-      </div>
-      <div>
-        <h3 style="font-size:14px;margin:0 0 8px">添加学生</h3>
-        <div id="student-list" class="stu-list"></div>
-        <p class="hint" style="margin:0 0 8px">自招学生请在「自招学生销课管理」页面添加。年级、学校、性别、分数、届、班型、班主任、好友状态都可留空，之后点学生行的「改」补填。</p>
-        <form id="student-form" class="stu-form">
-          <input id="student-name" placeholder="学生姓名" required>
-          <select id="student-inst" title="所属机构"></select>
-          <input id="student-grade" placeholder="年级，如 高一" list="grade-options" maxlength="10">
-          <input id="student-school" placeholder="学校" maxlength="30">
-          <select id="student-gender" title="性别">
-            <option value="未填写" selected>性别（可不填）</option>
-            <option value="男">男</option>
-            <option value="女">女</option>
-          </select>
-          <input id="student-score" type="number" step="0.5" placeholder="分数" title="分数（可空）">
-          <input id="student-enroll-year" placeholder="届（入学年份）" maxlength="10" title="如 2023 或 2023届">
-          <select id="student-class-type" title="班型">
-            <option value="" selected>班型（可不填）</option>
-            <option value="1V1">1V1</option>
-            <option value="1V2">1V2</option>
-            <option value="1V3">1V3</option>
-            <option value="1V多">1V多</option>
-          </select>
-          <input id="student-homeroom" placeholder="班主任" list="homeroom-options" maxlength="30" title="手动输入名字，录入后自动成为候选">
-          <select id="student-friend-status" title="好友状态">
-            <option value="否" selected>好友状态：否</option>
-            <option value="是">好友状态：是</option>
-          </select>
-          <button type="submit">添加学生</button>
-        </form>
-        <p class="hint" style="margin:2px 0 8px">班主任候选（录入学生时自动积累，点 × 删除）：</p>
-        <div id="homeroom-chips" class="homeroom-chips"></div>
-        <datalist id="homeroom-options"></datalist>
-        <datalist id="grade-options">
-          <option value="初一"></option><option value="初二"></option><option value="初三"></option>
-          <option value="高一"></option><option value="高二"></option><option value="高三"></option>
-        </datalist>
-      </div>
-    </div>
-  </section>
+  <div class="section-head"><h2>基础设置</h2><span class="hint">机构底色按 id 自动分配；课时费可直接改，改不了名字点「改」，要删点「删」</span></div>
+  <div class="setup-grid">
+    <section class="card setup-col">
+      <h3 class="setup-title">机构与课时费</h3>
+      <div id="inst-list" class="inst-list"></div>
+      <form id="inst-form" class="inline">
+        <input id="inst-name" placeholder="机构名称" required>
+        <input id="inst-rate" type="number" min="0" step="1" value="200" title="课时费 元/小时">
+        <button type="submit">添加机构</button>
+      </form>
+    </section>
+    <section class="card setup-col">
+      <h3 class="setup-title">学生与档案</h3>
+      <div id="student-list" class="stu-list"></div>
+      <form id="student-form" class="stu-form">
+        <fieldset class="form-group">
+          <legend>基本信息（必填仅姓名）</legend>
+          <div class="form-grid">
+            <input id="student-name" placeholder="学生姓名" required>
+            <select id="student-inst" title="所属机构"></select>
+            <input id="student-grade" placeholder="年级，如 高一" list="grade-options" maxlength="10">
+            <input id="student-school" placeholder="学校" maxlength="30">
+            <select id="student-gender" title="性别">
+              <option value="未填写" selected>性别（可不填）</option>
+              <option value="男">男</option>
+              <option value="女">女</option>
+            </select>
+          </div>
+        </fieldset>
+        <fieldset class="form-group">
+          <legend>档案与班型（可留空）</legend>
+          <div class="form-grid">
+            <input id="student-score" type="number" step="0.5" placeholder="分数" title="分数（可空）">
+            <input id="student-enroll-year" placeholder="届（入学年份）" maxlength="10" title="如 2023 或 2023届">
+            <select id="student-class-type" title="班型">
+              <option value="" selected>班型（可不填）</option>
+              <option value="1V1">1V1</option>
+              <option value="1V2">1V2</option>
+              <option value="1V3">1V3</option>
+              <option value="1V多">1V多</option>
+            </select>
+            <input id="student-homeroom" placeholder="班主任" list="homeroom-options" maxlength="30" title="手动输入名字，录入后自动成为候选">
+            <select id="student-friend-status" title="好友状态">
+              <option value="否" selected>好友状态：否</option>
+              <option value="是">好友状态：是</option>
+            </select>
+          </div>
+        </fieldset>
+        <div class="form-actions"><button type="submit">添加学生</button></div>
+      </form>
+      <p class="hint">自招学生请在「自招学生销课管理」页面添加；年级、学校、性别、分数、届、班型、班主任、好友状态都可留空，之后点学生行的「改」补填；班主任候选录入学生时自动积累，点 × 删除。</p>
+      <p class="chips-label">班主任候选：</p>
+      <div id="homeroom-chips" class="homeroom-chips"></div>
+      <datalist id="homeroom-options"></datalist>
+      <datalist id="grade-options">
+        <option value="初一"></option><option value="初二"></option><option value="初三"></option>
+        <option value="高一"></option><option value="高二"></option><option value="高三"></option>
+      </datalist>
+    </section>
+  </div>
 
   <section class="card">
     <div class="section-head">
