@@ -9,6 +9,7 @@ function escapeHtml(v) {
 }
 
 function statusClass(s) {
+  if (s === '计划') return 'st-plan';
   if (s === '完成') return 'st-done';
   if (s === '请假') return 'st-leave';
   return 'st-cancel';
@@ -18,20 +19,95 @@ function scheduleRow(it) {
   const who = it.student_name ? escapeHtml(it.student_name) + ' · ' : '';
   const inst = it.institution_name ? escapeHtml(it.institution_name) : '自招（不挂机构）';
   const note = it.note ? ' · ' + escapeHtml(it.note) : '';
+  const time = it.start_time && it.end_time
+    ? escapeHtml(it.start_time) + '-' + escapeHtml(it.end_time) + ' · ' : '';
   return '<div class="row">' +
     '<span class="main">' + escapeHtml(it.course_name || '（未命名课程）') + '</span>' +
     '<span class="badge ' + statusClass(it.status) + '">' + escapeHtml(it.status) + '</span>' +
     '<span class="grow"></span>' +
-    '<span class="meta">' + who + inst + ' · ' + it.hours + 'h' + note + '</span>' +
+    '<span class="meta">' + time + who + inst + ' · ' + it.hours + 'h' + note + '</span>' +
     '</div>';
 }
 
 function renderToday(d) {
   document.getElementById('today-label').textContent = d.today;
   const box = document.getElementById('today-box');
-  box.innerHTML = d.today_schedule.length
-    ? d.today_schedule.map(scheduleRow).join('')
-    : '<div class="empty">今天暂无排课。</div>';
+  if (!d.today_schedule.length) {
+    box.innerHTML = '<div class="empty">今天暂无排课。</div>';
+    return;
+  }
+  const items = d.today_schedule.slice().sort(function (a, b) {
+    const sa = a.start_time || '99:99';
+    const sb = b.start_time || '99:99';
+    return sa < sb ? -1 : sa > sb ? 1 : a.id - b.id;
+  });
+  box.innerHTML = '<div class="timeline">' + items.map(function (it) {
+    const when = it.start_time && it.end_time
+      ? escapeHtml(it.start_time) + ' - ' + escapeHtml(it.end_time) : '未设时段';
+    return '<div class="tl-item ' + statusClass(it.status) + '">' +
+      '<div class="tl-time">' + when + '</div>' + scheduleRow(it) + '</div>';
+  }).join('') + '</div>';
+}
+
+function renderMetrics(d) {
+  const m = d.metrics;
+  const cards = [
+    { label: '今日排课', value: m.today_lessons + ' 节', cls: '',
+      sub: m.today_cancelled ? ('另有 ' + m.today_cancelled + ' 节请假/取消') : '' },
+    { label: '本周完成课时', value: m.week_hours + ' h', cls: '' },
+    { label: '待补作业', value: m.pending_homework + ' 条',
+      cls: m.pending_homework ? 'warn' : '' },
+    { label: '续费预警', value: m.renewal_warnings + ' 人',
+      cls: m.renewal_warnings ? 'danger' : '' },
+  ];
+  document.getElementById('metrics-box').innerHTML = cards.map(function (c) {
+    return '<div class="metric ' + c.cls + '"><span>' + c.label + '</span>' +
+      '<strong>' + c.value + '</strong>' +
+      (c.sub ? '<em>' + escapeHtml(c.sub) + '</em>' : '') + '</div>';
+  }).join('');
+}
+
+function renderCharts(d) {
+  const c = d.charts;
+  const weeks = c.weekly_hours;
+  const maxHours = Math.max.apply(null, weeks.map(function (x) { return x.hours; }));
+  const hoursBox = document.getElementById('hours-chart');
+  if (maxHours <= 0) {
+    hoursBox.innerHTML = '<div class="empty">近 4 周还没有「完成」的课，完结一节课后这里会出现趋势。</div>';
+  } else {
+    hoursBox.innerHTML = weeks.map(function (x) {
+      const pct = Math.round(x.hours * 100 / maxHours);
+      const label = x.label || x.week;
+      const from = (x.range && x.range[0]) || x.week;
+      return '<div class="bar-row"><span class="bar-label">' + escapeHtml(label) +
+        '<small>' + escapeHtml(String(from).slice(5)) + ' 起</small></span>' +
+        '<span class="bar-track"><span class="bar-fill" style="width:' + pct + '%"></span></span>' +
+        '<span class="bar-value">' + x.hours + ' h</span></div>';
+    }).join('');
+  }
+
+  const counts = c.homework_counts;
+  const total = counts['全部完成'] + counts['部分完成'] + counts['没有写'];
+  const segments = [
+    { key: '全部完成', cls: 'done' },
+    { key: '部分完成', cls: 'partial' },
+    { key: '没有写', cls: 'none' },
+  ];
+  const hwBox = document.getElementById('hw-chart');
+  if (total <= 0) {
+    hwBox.innerHTML = '<div class="empty">还没有学习记录，记完第一条后这里会显示作业三态分布。</div>';
+  } else {
+    hwBox.innerHTML = segments.map(function (s) {
+      const n = counts[s.key];
+      const pct = Math.round(n * 100 / total);
+      return '<div class="bar-row"><span class="bar-label">' + s.key + '</span>' +
+        '<span class="bar-track"><span class="bar-fill ' + s.cls + '" style="width:' + pct + '%"></span></span>' +
+        '<span class="bar-value">' + n + ' 条</span></div>';
+    }).join('');
+  }
+  document.getElementById('hw-rate').textContent = total > 0
+    ? '作业全部完成率 ' + c.homework_completion_rate + '%（口径：全部学习记录的三态分布）'
+    : '作业全部完成率 —（暂无记录）';
 }
 
 function renderWeek(d) {
@@ -56,22 +132,55 @@ function renderWeek(d) {
   box.innerHTML = html;
 }
 
+function mondayKey(dateStr) {
+  const p = String(dateStr || '').split('-').map(Number);
+  if (p.length !== 3 || p.some(function (n) { return !isFinite(n); })) return '';
+  const dt = new Date(p[0], p[1] - 1, p[2]);
+  if (isNaN(dt.getTime())) return '';
+  dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+  return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') +
+    '-' + String(dt.getDate()).padStart(2, '0');
+}
+
+function homeworkRow(r) {
+  const cls = r.homework_status === '部分完成' ? 'hw-partial' : 'hw-none';
+  let overdue = '';
+  if (r.overdue_days !== null && r.overdue_days !== undefined) {
+    overdue = r.overdue_days > 0
+      ? ' · <span class="overdue">逾期 ' + r.overdue_days + ' 天</span>'
+      : ' · 今天';
+  }
+  return '<div class="row">' +
+    '<span class="main">' + escapeHtml(r.course_name || '（未命名课程）') + '</span>' +
+    '<span class="badge ' + cls + '">' + escapeHtml(r.homework_status) + '</span>' +
+    '<span class="grow"></span>' +
+    '<span class="meta">' + escapeHtml(r.date) +
+    ' · ' + escapeHtml(r.student_name || '未指定学生') +
+    (r.homework ? ' · ' + escapeHtml(r.homework) : '') + overdue + '</span>' +
+    '</div>';
+}
+
 function renderHomework(d) {
   const box = document.getElementById('hw-box');
   if (!d.pending_homework.length) {
     box.innerHTML = '<div class="empty">没有待补作业的学习记录。</div>';
     return;
   }
-  box.innerHTML = d.pending_homework.map(function (r) {
-    const cls = r.homework_status === '部分完成' ? 'hw-partial' : 'hw-none';
-    return '<div class="row">' +
-      '<span class="main">' + escapeHtml(r.course_name || '（未命名课程）') + '</span>' +
-      '<span class="badge ' + cls + '">' + escapeHtml(r.homework_status) + '</span>' +
-      '<span class="grow"></span>' +
-      '<span class="meta">' + escapeHtml(r.date) +
-      (r.student_name ? ' · ' + escapeHtml(r.student_name) : '') +
-      (r.homework ? ' · ' + escapeHtml(r.homework) : '') + '</span>' +
-      '</div>';
+  // 后端已按逾期天数降序，这里按周一分组即可让最久的周排最前
+  const groups = [];
+  const index = {};
+  d.pending_homework.forEach(function (r) {
+    const key = mondayKey(r.date) || 'unknown';
+    if (!index[key]) {
+      index[key] = [];
+      groups.push({ key: key, items: index[key] });
+    }
+    index[key].push(r);
+  });
+  box.innerHTML = groups.map(function (g) {
+    const title = g.key === 'unknown' ? '日期缺失' : (g.key + ' 当周');
+    return '<div class="day-title">' + escapeHtml(title) + ' · ' + g.items.length + ' 条</div>' +
+      g.items.map(homeworkRow).join('');
   }).join('');
 }
 
@@ -111,41 +220,136 @@ function renderSalary(d) {
       '<td>￥' + it.salary + '</td></tr>';
   });
   html += '</tbody></table>';
-  html += '<p class="hint">口径：仅「完成」的课计入课时与工资，请假/取消不计入。</p>';
+  html += '<p class="hint">口径：仅「完成」的课计入课时与工资，计划/请假/取消不计入；自招课已按自招费率并入。</p>';
   box.innerHTML = html;
+}
+
+function fmtSize(n) {
+  if (n === null || n === undefined) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+
+function renderBackupList(items) {
+  const box = document.getElementById('backup-list');
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">还没有任何备份，点「立即备份」生成第一份。</div>';
+    return;
+  }
+  box.innerHTML = '<table class="bak-table"><thead><tr>' +
+    '<th>时间</th><th>文件</th><th>类型</th><th>核心数据</th><th>大小</th><th></th>' +
+    '</tr></thead><tbody>' + items.map(function (b) {
+      const rowsText = b.ok ? (b.rows + ' 行') : '无法读取';
+      const disabled = b.ok ? '' : ' disabled title="备份已损坏，不能恢复"';
+      return '<tr><td>' + escapeHtml(b.mtime) + '</td>' +
+        '<td class="bak-name">' + escapeHtml(b.name) + '</td>' +
+        '<td>' + escapeHtml(b.kind) + '</td>' +
+        '<td>' + rowsText + '</td>' +
+        '<td>' + fmtSize(b.size) + '</td>' +
+        '<td><button class="danger" data-restore="' + escapeHtml(b.name) + '"' +
+        disabled + '>恢复</button></td></tr>';
+    }).join('') + '</tbody></table>';
+
+  Array.prototype.forEach.call(box.querySelectorAll('[data-restore]'), function (btn) {
+    btn.addEventListener('click', function () {
+      restoreBackup(btn.getAttribute('data-restore'));
+    });
+  });
+}
+
+async function loadBackups() {
+  const box = document.getElementById('backup-list');
+  box.innerHTML = '<div class="empty">正在读取备份列表…</div>';
+  try {
+    const res = await fetch('/api/backups');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    renderBackupList(data.backups || []);
+  } catch (err) {
+    box.innerHTML = '<div class="empty">读取备份列表失败：' + escapeHtml(err.message) + '</div>';
+  }
+}
+
+async function restoreBackup(name) {
+  const msg = document.getElementById('backup-msg');
+  if (!window.confirm('用「' + name + '」覆盖当前数据库？\n恢复前会自动把当前库另存为 pre-restore 快照。')) {
+    return;
+  }
+  msg.textContent = '正在恢复 ' + name + ' …';
+  try {
+    const res = await fetch('/api/backups/' + encodeURIComponent(name) + '/restore',
+      { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    msg.textContent = '已恢复 ' + data.restored + '（核心数据 ' + data.rows + ' 行）；' +
+      '当前库已另存为 ' + (data.safety_copy || '（未生成）');
+    await loadDashboard();
+    await loadBackups();
+  } catch (err) {
+    msg.textContent = '恢复失败：' + err.message;
+  }
 }
 
 function bindBackup() {
   const btn = document.getElementById('backup-btn');
-  if (!btn) return;
-  btn.addEventListener('click', async function () {
-    const msg = document.getElementById('backup-msg');
-    msg.textContent = '正在备份…';
-    try {
-      const res = await fetch('/api/backup', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-      msg.textContent = '备份成功：' + data.backup + '（原数据库未改动）';
-    } catch (err) {
-      msg.textContent = '备份失败：' + err.message;
-    }
-  });
+  const refresh = document.getElementById('backup-refresh');
+  if (btn) {
+    btn.addEventListener('click', async function () {
+      const msg = document.getElementById('backup-msg');
+      msg.textContent = '正在备份…';
+      try {
+        const res = await fetch('/api/backup', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        msg.textContent = '备份成功：' + data.backup + '（原数据库未改动）';
+        await loadBackups();
+      } catch (err) {
+        msg.textContent = '备份失败：' + err.message;
+      }
+    });
+  }
+  if (refresh) refresh.addEventListener('click', loadBackups);
 }
+
+async function loadDashboard() {
+  const res = await fetch('/api/dashboard');
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  renderMetrics(data);
+  renderToday(data);
+  renderWeek(data);
+  renderHomework(data);
+  renderRenew(data);
+  renderSalary(data);
+  renderCharts(data);
+}
+
+// 区块显隐切换：默认收起，按钮文字随状态在「显示/隐藏」之间切换。
+// 状态只放在 DOM 的 hidden 属性上（刷新后回到默认隐藏），不写 localStorage。
+function bindBlockToggle(btnId, boxId) {
+  const btn = document.getElementById(btnId);
+  const box = document.getElementById(boxId);
+  if (!btn || !box) return;
+  function apply(hidden) {
+    box.hidden = hidden;
+    btn.textContent = hidden ? '显示' : '隐藏';
+    btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  }
+  apply(true);
+  btn.addEventListener('click', function () { apply(!box.hidden); });
+}
+
+bindBlockToggle('salary-toggle', 'salary-box');
 
 async function init() {
   bindBackup();
   try {
-    const res = await fetch('/api/dashboard');
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    renderToday(data);
-    renderWeek(data);
-    renderHomework(data);
-    renderRenew(data);
-    renderSalary(data);
+    await loadDashboard();
   } catch (err) {
     document.getElementById('app-error').textContent = '加载首页数据失败：' + err.message;
   }
+  loadBackups();
 }
 
 init();

@@ -20,13 +20,16 @@ function instColor(id) {
 }
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-const STATUSES = ['完成', '请假', '取消'];
+// 计划=预排待上（默认，不计工资）→ 完成=已上（计工资）→ 请假/取消=不占用时段
+const STATUSES = ['计划', '完成', '请假', '取消'];
 
 const state = {
   weekStart: null,
   institutions: [],
   students: [],
-  salaryWindow: 'month'
+  salaryWindow: 'month',
+  editing: null,
+  weekItems: []
 };
 
 function fmtDate(d) {
@@ -70,7 +73,11 @@ async function api(url, opts) {
     throw new Error('返回不是合法 JSON（HTTP ' + res.status + '）');
   }
   if (!res.ok) {
-    throw new Error(data.error || ('HTTP ' + res.status));
+    const err = new Error(data.error || ('HTTP ' + res.status));
+    // 撞课时后端把冲突明细一起返回，挂到 error 上供就地渲染
+    err.conflicts = Array.isArray(data.conflicts) ? data.conflicts : null;
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -100,7 +107,8 @@ function syncInstForStudent() {
   if (sel.value && isSelfRecruit(sel.value)) {
     fInst.value = '0';
   } else if (fInst.value === '0') {
-    fInst.value = state.institutions.length ? String(state.institutions[0].id) : '';
+    // 没有任何机构时保留「自招（不挂机构）」，不要清成空值，否则下拉看着有选项却提交报「请选择机构」
+    fInst.value = state.institutions.length ? String(state.institutions[0].id) : '0';
   }
 }
 
@@ -121,11 +129,15 @@ function renderInstPanel() {
   }
   box.innerHTML = state.institutions.map(function (i) {
     const c = instColor(i.id);
-    return '<div class="inst-row">' +
+    return '<div class="inst-row" data-inst="' + i.id + '">' +
       '<span class="dot" style="background:' + c.border + '"></span>' +
-      '<span>' + escapeHtml(i.name) + '</span>' +
+      '<span class="inst-name">' + escapeHtml(i.name) + '</span>' +
       '<label>课时费 <input type="number" min="0" step="1" value="' + escapeHtml(i.hourly_rate) +
-      '" data-inst-rate="' + i.id + '"></label> 元/h</div>';
+      '" data-inst-rate="' + i.id + '"></label> 元/h' +
+      '<span class="inst-actions">' +
+      '<button type="button" data-inst-edit="' + i.id + '">改</button>' +
+      '<button type="button" class="danger" data-inst-del="' + i.id + '">删</button>' +
+      '</span></div>';
   }).join('');
 
   Array.prototype.forEach.call(box.querySelectorAll('[data-inst-rate]'), function (inp) {
@@ -140,15 +152,166 @@ function renderInstPanel() {
       } catch (err) { showError(err); }
     });
   });
+  Array.prototype.forEach.call(box.querySelectorAll('[data-inst-edit]'), function (btn) {
+    btn.addEventListener('click', function () {
+      startInstRename(Number(btn.getAttribute('data-inst-edit')));
+    });
+  });
+  Array.prototype.forEach.call(box.querySelectorAll('[data-inst-del]'), function (btn) {
+    btn.addEventListener('click', function () {
+      deleteInstitution(Number(btn.getAttribute('data-inst-del')));
+    });
+  });
+}
+
+function startInstRename(id) {
+  const inst = state.institutions.filter(function (x) { return x.id === id; })[0];
+  const row = document.querySelector('[data-inst="' + id + '"]');
+  if (!inst || !row) return;
+  row.innerHTML = '<span class="dot" style="background:' + instColor(id).border + '"></span>' +
+    '<input class="inst-input" maxlength="40" value="' + escapeHtml(inst.name) + '">' +
+    '<span class="inst-grow" style="flex:1 1 auto"></span>' +
+    '<span class="inst-actions">' +
+    '<button type="button" data-inst-save>保存</button>' +
+    '<button type="button" data-inst-cancel>取消</button></span>';
+  const input = row.querySelector('.inst-input');
+  input.focus();
+  input.select();
+  const save = row.querySelector('[data-inst-save]');
+  save.addEventListener('click', async function () {
+    const name = input.value.trim();
+    if (!name) { showError(new Error('机构名称不能为空')); return; }
+    try {
+      await api('/api/institutions/' + id, {
+        method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ name: name })
+      });
+      await loadBase();
+      await refreshAll();
+    } catch (err) { showError(err); }
+  });
+  row.querySelector('[data-inst-cancel]').addEventListener('click', renderInstPanel);
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); save.click(); }
+    if (e.key === 'Escape') renderInstPanel();
+  });
+}
+
+async function deleteInstitution(id) {
+  const inst = state.institutions.filter(function (x) { return x.id === id; })[0];
+  if (!inst) return;
+  if (!window.confirm('删除机构「' + inst.name + '」？\n（该机构已有排课或学生挂靠时会被拒绝）')) return;
+  try {
+    await api('/api/institutions/' + id, { method: 'DELETE' });
+    await loadBase();
+    await refreshAll();
+  } catch (err) { showError(err); }
+}
+
+// 学生画像的副行文案：只拼有值的项，全空时不占位
+function stuSubline(s) {
+  const parts = [];
+  if (s.grade) parts.push(s.grade);
+  if (s.school) parts.push(s.school);
+  if (s.gender && s.gender !== '未填写') parts.push(s.gender);
+  if (s.score != null && s.score !== '') parts.push(s.score + ' 分');
+  return parts.join(' · ');
 }
 
 function renderStudentList() {
   const box = document.getElementById('student-list');
-  box.textContent = state.students.length
-    ? ('已有学生：' + state.students.map(function (s) {
-        return s.name + (s.type === '自招' ? '（自招）' : '');
-      }).join('、'))
-    : '暂无学生（可不填学生直接排课）';
+  if (!state.students.length) {
+    box.innerHTML = '<span class="hint">暂无学生，请先在下方「添加学生」里建一个，再排课</span>';
+    return;
+  }
+  box.innerHTML = state.students.map(function (s) {
+    const sub = stuSubline(s);
+    return '<div class="stu-row" data-stu="' + s.id + '">' +
+      '<span class="stu-text"><span class="stu-name">' + escapeHtml(s.name) +
+      (s.type === '自招' ? ' <span class="badge st-plan">自招</span>' : '') + '</span>' +
+      (sub ? '<span class="stu-sub">' + escapeHtml(sub) + '</span>' : '') + '</span>' +
+      '<span class="stu-grow"></span>' +
+      '<button type="button" data-stu-edit="' + s.id + '">改</button>' +
+      '<button type="button" class="danger" data-stu-del="' + s.id + '">删</button>' +
+      '</div>';
+  }).join('');
+
+  Array.prototype.forEach.call(box.querySelectorAll('[data-stu-edit]'), function (btn) {
+    btn.addEventListener('click', function () {
+      startStudentEdit(Number(btn.getAttribute('data-stu-edit')));
+    });
+  });
+  Array.prototype.forEach.call(box.querySelectorAll('[data-stu-del]'), function (btn) {
+    btn.addEventListener('click', function () {
+      deleteStudent(Number(btn.getAttribute('data-stu-del')));
+    });
+  });
+}
+
+function startStudentEdit(id) {
+  const stu = state.students.filter(function (x) { return x.id === id; })[0];
+  const row = document.querySelector('[data-stu="' + id + '"]');
+  if (!stu || !row) return;
+  const genders = ['未填写', '男', '女'].map(function (g) {
+    return '<option value="' + g + '"' +
+      ((stu.gender || '未填写') === g ? ' selected' : '') + '>' + g + '</option>';
+  }).join('');
+  row.classList.add('editing');
+  row.innerHTML = '' +
+    '<input class="stu-input" maxlength="30" value="' + escapeHtml(stu.name) + '" placeholder="姓名">' +
+    '<input class="stu-input sm" maxlength="10" value="' + escapeHtml(stu.grade || '') +
+    '" placeholder="年级" list="grade-options">' +
+    '<input class="stu-input sm" maxlength="30" value="' + escapeHtml(stu.school || '') +
+    '" placeholder="学校">' +
+    '<select class="stu-input sm" title="性别">' + genders + '</select>' +
+    '<input class="stu-input sm" type="number" step="0.5" value="' +
+    (stu.score == null ? '' : escapeHtml(stu.score)) + '" placeholder="分数">' +
+    '<span class="stu-grow"></span>' +
+    '<button type="button" data-stu-save>保存</button>' +
+    '<button type="button" data-stu-cancel>取消</button>';
+  const inputs = row.querySelectorAll('input, select');
+  const nameInput = inputs[0];
+  nameInput.focus();
+  nameInput.select();
+  const save = row.querySelector('[data-stu-save]');
+  save.addEventListener('click', async function () {
+    const name = inputs[0].value.trim();
+    if (!name) { showError(new Error('学生姓名不能为空')); return; }
+    try {
+      await api('/api/students/' + id, {
+        method: 'PUT', headers: JSON_HEADERS,
+        body: JSON.stringify({
+          name: name,
+          grade: inputs[1].value.trim(),
+          school: inputs[2].value.trim(),
+          gender: inputs[3].value,
+          score: inputs[4].value.trim()
+        })
+      });
+      await loadBase();
+      await refreshAll();
+    } catch (err) { showError(err); }
+  });
+  row.querySelector('[data-stu-cancel]').addEventListener('click', function () {
+    row.classList.remove('editing');
+    renderStudentList();
+  });
+  inputs.forEach(function (el) {
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); save.click(); }
+      if (e.key === 'Escape') renderStudentList();
+    });
+  });
+}
+
+async function deleteStudent(id) {
+  const stu = state.students.filter(function (x) { return x.id === id; })[0];
+  if (!stu) return;
+  if (!window.confirm('删除学生「' + stu.name + '」？\n（该学生已有排课/记录时会被拒绝，需先处理这些数据）')) return;
+  try {
+    await api('/api/students/' + id, { method: 'DELETE' });
+    await loadBase();
+    await refreshAll();
+  } catch (err) { showError(err); }
 }
 
 function fillSelects() {
@@ -165,7 +328,9 @@ function fillSelects() {
     return '<option value="' + s.id + '">' + escapeHtml(s.name) +
       (s.type === '自招' ? '（自招）' : '') + '</option>';
   }).join('');
-  fStu.innerHTML = '<option value="">（不指定学生）</option>' + stuOpts;
+  fStu.innerHTML = state.students.length
+    ? '<option value="" disabled selected>请选择学生</option>' + stuOpts
+    : '<option value="" disabled selected>暂无学生，请先在下方「添加学生」</option>';
   if (!document.getElementById('f-date').value) {
     document.getElementById('f-date').value = fmtDate(new Date());
   }
@@ -180,6 +345,8 @@ async function renderWeek() {
   document.getElementById('week-label').textContent = startS + ' ~ ' + endS;
 
   const items = await api('/api/schedule?start=' + startS + '&end=' + endS);
+  state.weekItems = items;   // 冲突明细里的「改这节」要按 id 找到完整排课再开弹层
+  const conflicts = conflictIds(items);
   const grid = document.getElementById('week-grid');
   grid.innerHTML = '';
   for (let i = 0; i < 7; i++) {
@@ -198,22 +365,42 @@ async function renderWeek() {
       e.textContent = '暂无排课';
       col.appendChild(e);
     } else {
-      dayItems.forEach(function (it) { col.appendChild(makeClassCard(it)); });
+      dayItems.forEach(function (it) { col.appendChild(makeClassCard(it, conflicts.has(it.id))); });
     }
     grid.appendChild(col);
   }
 }
 
+function hasTime(it) { return !!(it.start_time && it.end_time); }
+
+function conflictIds(items) {
+  const active = items.filter(function (x) {
+    return (x.status === '计划' || x.status === '完成') && hasTime(x);
+  });
+  const ids = new Set();
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      if (active[i].start_time < active[j].end_time &&
+          active[j].start_time < active[i].end_time) {
+        ids.add(active[i].id);
+        ids.add(active[j].id);
+      }
+    }
+  }
+  return ids;
+}
+
 function statusClass(s) {
+  if (s === '计划') return 'st-plan';
   if (s === '完成') return 'st-done';
   if (s === '请假') return 'st-leave';
   return 'st-cancel';
 }
 
-function makeClassCard(it) {
+function makeClassCard(it, isConflict) {
   const c = instColor(it.institution_id);
   const card = document.createElement('div');
-  card.className = 'class-card';
+  card.className = 'class-card' + (isConflict ? ' conflict' : '');
   card.style.background = c.bg;
   card.style.borderColor = c.border;
 
@@ -232,6 +419,12 @@ function makeClassCard(it) {
   inst.className = 'cc-inst';
   inst.textContent = instName(it.institution_id);
 
+  const time = document.createElement('div');
+  time.className = 'cc-time';
+  time.textContent = hasTime(it)
+    ? it.start_time + ' - ' + it.end_time + (isConflict ? ' · 撞课' : '')
+    : (isConflict ? ' · 撞课' : '');
+
   const meta = document.createElement('div');
   meta.className = 'cc-meta';
   const who = studName(it.student_id);
@@ -239,6 +432,12 @@ function makeClassCard(it) {
 
   const actions = document.createElement('div');
   actions.className = 'cc-actions';
+  // 两组：状态/记录（长标签）一组，改/删一组。组间可换行，组内不许拆散，
+  // 否则窄列里会出现「生成学习记录 改 / 删」这种断法
+  const groupMain = document.createElement('div');
+  groupMain.className = 'cc-group';
+  const groupEdit = document.createElement('div');
+  groupEdit.className = 'cc-group';
   const bStatus = document.createElement('button');
   bStatus.textContent = '切换状态';
   bStatus.addEventListener('click', function () { cycleStatus(it); });
@@ -252,13 +451,16 @@ function makeClassCard(it) {
   bDel.className = 'danger';
   bDel.textContent = '删';
   bDel.addEventListener('click', function () { deleteItem(it); });
-  actions.appendChild(bStatus);
-  actions.appendChild(bRecord);
-  actions.appendChild(bEdit);
-  actions.appendChild(bDel);
+  groupMain.appendChild(bStatus);
+  groupMain.appendChild(bRecord);
+  groupEdit.appendChild(bEdit);
+  groupEdit.appendChild(bDel);
+  actions.appendChild(groupMain);
+  actions.appendChild(groupEdit);
 
   card.appendChild(top);
   card.appendChild(inst);
+  if (hasTime(it) || isConflict) card.appendChild(time);
   card.appendChild(meta);
   card.appendChild(actions);
   return card;
@@ -286,18 +488,99 @@ async function cycleStatus(it) {
   } catch (err) { showError(err); }
 }
 
-async function editItem(it) {
-  const h = window.prompt('课时（小时）', it.hours);
-  if (h === null) return;
-  const note = window.prompt('备注', it.note || '');
-  if (note === null) return;
+function instOptions(selected) {
+  const opts = state.institutions.map(function (i) {
+    return '<option value="' + i.id + '">' + escapeHtml(i.name) + '</option>';
+  }).join('');
+  return '<option value="0"' + (Number(selected) === 0 ? ' selected' : '') +
+    '>自招（不挂机构）</option>' + opts;
+}
+
+function studentOptions(selected) {
+  return state.students.map(function (s) {
+    return '<option value="' + s.id + '"' +
+      (Number(selected) === Number(s.id) ? ' selected' : '') + '>' +
+      escapeHtml(s.name) + (s.type === '自招' ? '（自招）' : '') + '</option>';
+  }).join('');
+}
+
+function editItem(it) {
+  state.editing = it.id;
+  document.getElementById('edit-title').textContent = '#' + it.id;
+  document.getElementById('e-date').value = it.date || '';
+  document.getElementById('e-start').value = it.start_time || '';
+  document.getElementById('e-end').value = it.end_time || '';
+  document.getElementById('e-course').value = it.course_name || '';
+  document.getElementById('e-hours').value = it.hours;
+  document.getElementById('e-note').value = it.note || '';
+  document.getElementById('e-status').value =
+    STATUSES.indexOf(it.status) >= 0 ? it.status : '计划';
+  document.getElementById('e-inst').innerHTML = instOptions(it.institution_id);
+  document.getElementById('e-student').innerHTML = studentOptions(it.student_id);
+  document.getElementById('edit-error').textContent = '';
+  document.getElementById('edit-mask').hidden = false;
+}
+
+function closeEdit() {
+  state.editing = null;
+  document.getElementById('edit-mask').hidden = true;
+  document.getElementById('edit-error').textContent = '';
+}
+
+function renderEditError(err) {
+  const box = document.getElementById('edit-error');
+  if (err.conflicts && err.conflicts.length) {
+    box.innerHTML = escapeHtml(err.message) + err.conflicts.map(function (c) {
+      return '<br>· #' + c.id + ' ' + escapeHtml(c.student_name || '未指定学生') +
+        ' ' + escapeHtml(c.start_time) + '-' + escapeHtml(c.end_time) +
+        ' ' + escapeHtml(c.course_name || '未命名课程');
+    }).join('');
+  } else {
+    box.textContent = err.message;
+  }
+}
+
+async function saveEdit() {
+  const id = state.editing;
+  if (!id) return;
+  const date = document.getElementById('e-date').value;
+  const stuVal = document.getElementById('e-student').value;
+  if (!date) { document.getElementById('edit-error').textContent = '日期必填'; return; }
+  if (!stuVal) {
+    document.getElementById('edit-error').textContent = state.students.length
+      ? '请选择学生' : '还没有学生：请先在下方「添加学生」建一个';
+    return;
+  }
+  const startT = normalizeTimeInput(document.getElementById('e-start'));
+  const endT = normalizeTimeInput(document.getElementById('e-end'));
+  if (startT === null || endT === null) {
+    document.getElementById('edit-error').textContent = '起止时间格式认不出，可写 09:30 或 0930';
+    return;
+  }
+  if ((startT && !endT) || (!startT && endT)) {
+    document.getElementById('edit-error').textContent = '起止时间要么都填，要么都留空';
+    return;
+  }
+  const payload = {
+    date: date,
+    start_time: startT,
+    end_time: endT,
+    institution_id: Number(document.getElementById('e-inst').value),
+    student_id: Number(stuVal),
+    course_name: document.getElementById('e-course').value.trim(),
+    hours: Number(document.getElementById('e-hours').value) || 0,
+    status: document.getElementById('e-status').value,
+    note: document.getElementById('e-note').value.trim()
+  };
   try {
-    await api('/api/schedule/' + it.id, {
-      method: 'PUT', headers: JSON_HEADERS,
-      body: JSON.stringify({ hours: Number(h), note: note })
+    await api('/api/schedule/' + id, {
+      method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(payload)
     });
+    closeEdit();
     await refreshAll();
-  } catch (err) { showError(err); }
+  } catch (err) {
+    renderEditError(err);
+  }
 }
 
 async function deleteItem(it) {
@@ -334,22 +617,161 @@ async function renderSalary() {
       '</tr>';
   });
   html += '</tbody></table>';
-  html += '<p class="hint">口径：仅 status=完成的课时计入；请假/取消不计入。工资 = 完成课时(h) × 该机构课时费(元/h)。统计区间 ' +
+  html += '<p class="hint">口径：仅「完成」的课计入；计划/请假/取消不计入。机构课按该机构课时费、自招课按自招统一费率计价。统计区间 ' +
     d.range[0] + ' ~ ' + d.range[1] + '。</p>';
   box.innerHTML = html;
 }
 
+function renderConflicts(list) {
+  const box = document.getElementById('conflict-box');
+  if (!box) return;
+  if (!list || !list.length) {
+    box.innerHTML = '';
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = '<div class="conflict-title">同日时段重叠 ' + list.length +
+    ' 节，先改其中一节再保存：</div>' +
+    list.map(function (c) {
+      return '<div class="conflict-item">' +
+        '<span class="conflict-id">#' + c.id + '</span>' +
+        '<span>' + escapeHtml(c.student_name || '未指定学生') + '</span>' +
+        '<span class="conflict-time">' + escapeHtml(c.start_time) + '-' +
+        escapeHtml(c.end_time) + '</span>' +
+        '<span>' + escapeHtml(c.course_name || '未命名课程') + '</span>' +
+        '<span class="stu-grow"></span>' +
+        '<button type="button" data-conflict-edit="' + c.id + '">改这节</button>' +
+        '</div>';
+    }).join('');
+
+  Array.prototype.forEach.call(box.querySelectorAll('[data-conflict-edit]'), function (btn) {
+    btn.addEventListener('click', function () {
+      const id = Number(btn.getAttribute('data-conflict-edit'));
+      const it = state.weekItems.filter(function (x) { return x.id === id; })[0];
+      if (!it) {
+        showError(new Error('这节课不在当前周，请切到该周后再改'));
+        return;
+      }
+      editItem(it);
+    });
+  });
+}
+
 function showError(err) {
-  document.getElementById('app-error').textContent = '操作失败：' + err.message;
+  const msg = '操作失败：' + err.message;
+  document.getElementById('app-error').textContent = msg;
+  const near = document.getElementById('form-error');
+  if (near) near.textContent = msg;
+  renderConflicts(err.conflicts || []);
+  // 报错原先只写在页顶，表单在页底，撞课提示经常滚出视口，看起来像「点了没反应」
+  const anchor = near || document.getElementById('app-error');
+  if (anchor && anchor.scrollIntoView) {
+    anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+function clearError() {
+  document.getElementById('app-error').textContent = '';
+  const near = document.getElementById('form-error');
+  if (near) near.textContent = '';
+  renderConflicts([]);
 }
 
 async function refreshAll() {
-  document.getElementById('app-error').textContent = '';
+  clearError();
   await Promise.all([renderWeek(), renderSalary()]);
 }
 
+// 时间输入归一化：接受 0930 / 9:30 / 9点30 / 9 / 9：30（全角冒号），统一成 HH:MM。
+// 返回 '' 表示留空、null 表示认不出（交给调用方报错，不静默吞掉）。
+function normTime(raw) {
+  let s = String(raw == null ? '' : raw).trim()
+    .replace(/：/g, ':').replace(/点/g, ':').replace(/分/g, '')
+    .replace(/\s+/g, '').replace(/:+$/, '');
+  if (!s) return '';
+  let h;
+  let mi;
+  let m = s.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (m) {
+    h = Number(m[1]);
+    mi = Number(m[2]);
+  } else if ((m = s.match(/^(\d{3,4})$/))) {
+    const p = m[1].padStart(4, '0');
+    h = Number(p.slice(0, 2));
+    mi = Number(p.slice(2));
+  } else if ((m = s.match(/^(\d{1,2})$/))) {
+    h = Number(m[1]);
+    mi = 0;
+  } else {
+    return null;
+  }
+  if (h > 23 || mi > 59) return null;
+  return String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0');
+}
+
+// 把输入框里的原文归一化写回；认不出就标红返回 null，不清空用户已输的内容
+function normalizeTimeInput(el) {
+  const v = normTime(el.value);
+  if (v === null) {
+    el.classList.add('bad');
+    if (el.setCustomValidity) el.setCustomValidity('时间格式认不出');
+    return null;
+  }
+  el.classList.remove('bad');
+  if (el.setCustomValidity) el.setCustomValidity('');
+  el.value = v;
+  return v;
+}
+
+function bindTimeInputs() {
+  ['f-start', 'f-end', 'e-start', 'e-end'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('blur', function () { normalizeTimeInput(el); });
+    el.addEventListener('input', function () {
+      el.classList.remove('bad');
+      if (el.setCustomValidity) el.setCustomValidity('');
+    });
+  });
+}
+
+function rangeHours(start, end) {
+  if (!start || !end) return null;
+  const a = start.split(':').map(Number);
+  const b = end.split(':').map(Number);
+  const mins = (b[0] * 60 + b[1]) - (a[0] * 60 + a[1]);
+  return mins > 0 ? Math.round(mins / 60 * 100) / 100 : null;
+}
+
+function syncHoursFromTime() {
+  const h = rangeHours(normTime(document.getElementById('f-start').value) || '',
+    normTime(document.getElementById('f-end').value) || '');
+  const box = document.getElementById('f-hours');
+  if (h === null) {
+    box.readOnly = false;
+    box.title = '课时（小时）';
+    return;
+  }
+  box.value = h;
+  box.readOnly = true;
+  box.title = '课时由起止时段自动计算，清空时段后可手填';
+}
+
 function bindEvents() {
+  bindTimeInputs();
   document.getElementById('f-student').addEventListener('change', syncInstForStudent);
+  document.getElementById('f-start').addEventListener('input', syncHoursFromTime);
+  document.getElementById('f-end').addEventListener('input', syncHoursFromTime);
+
+  document.getElementById('edit-save').addEventListener('click', saveEdit);
+  document.getElementById('edit-cancel').addEventListener('click', closeEdit);
+  document.getElementById('edit-mask').addEventListener('click', function (e) {
+    if (e.target === e.currentTarget) closeEdit();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !document.getElementById('edit-mask').hidden) closeEdit();
+  });
   document.getElementById('prev-week').addEventListener('click', async function () {
     state.weekStart = addDays(state.weekStart, -7);
     try { await renderWeek(); } catch (e) { showError(e); }
@@ -388,7 +810,14 @@ function bindEvents() {
     try {
       await api('/api/students', {
         method: 'POST', headers: JSON_HEADERS,
-        body: JSON.stringify({ name: name, institution_id: instVal ? Number(instVal) : null })
+        body: JSON.stringify({
+          name: name,
+          institution_id: instVal ? Number(instVal) : null,
+          grade: document.getElementById('student-grade').value.trim(),
+          school: document.getElementById('student-school').value.trim(),
+          gender: document.getElementById('student-gender').value,
+          score: document.getElementById('student-score').value.trim()
+        })
       });
       e.target.reset();
       await loadBase();
@@ -402,15 +831,32 @@ function bindEvents() {
     const inst = document.getElementById('f-inst').value;
     if (!date || !inst) { showError(new Error('请填写日期并选择机构')); return; }
     const stuVal = document.getElementById('f-student').value;
-    if (!stuVal) { showError(new Error('请选择学生')); return; }
+    if (!stuVal) {
+      showError(new Error(state.students.length
+        ? '请选择学生'
+        : '还没有学生：请先在下方「添加学生」建一个，再到自招页添加自招学生'));
+      return;
+    }
+    const startT = normalizeTimeInput(document.getElementById('f-start'));
+    const endT = normalizeTimeInput(document.getElementById('f-end'));
+    if (startT === null || endT === null) {
+      showError(new Error('起止时间格式认不出，可写 09:30 或 0930'));
+      return;
+    }
+    if ((startT && !endT) || (!startT && endT)) {
+      showError(new Error('起止时间要么都填，要么都留空'));
+      return;
+    }
     const payload = {
       date: date,
+      start_time: startT,
+      end_time: endT,
       institution_id: Number(inst),
       student_id: Number(stuVal),
       course_name: document.getElementById('f-course').value.trim(),
       hours: Number(document.getElementById('f-hours').value) || 2,
       note: document.getElementById('f-note').value.trim(),
-      status: '完成'
+      status: document.getElementById('f-status').value || '计划'
     };
     try {
       await api('/api/schedule', {
@@ -434,13 +880,41 @@ function bindEvents() {
   });
 }
 
+// 区块显隐切换：默认收起，按钮文字随状态在「显示/隐藏」之间切换。
+// 状态只放在 DOM 的 hidden 属性上（刷新后回到默认隐藏），不写 localStorage。
+function bindBlockToggle(btnId, boxId) {
+  const btn = document.getElementById(btnId);
+  const box = document.getElementById(boxId);
+  if (!btn || !box) return;
+  function apply(hidden) {
+    box.hidden = hidden;
+    btn.textContent = hidden ? '显示' : '隐藏';
+    btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  }
+  apply(true);
+  btn.addEventListener('click', function () { apply(!box.hidden); });
+}
+
+bindBlockToggle('inst-block-toggle', 'inst-block');
+
 async function init() {
   state.weekStart = mondayOf(new Date());
   bindEvents();
   try {
     await loadBase();
     await refreshAll();
+    focusAddFormIfAsked();
   } catch (err) { showError(err); }
+}
+
+// 首页「去排课页录一节课」带 #add-lesson 跳过来：滚到新增表单并聚焦第一格
+function focusAddFormIfAsked() {
+  if (window.location.hash !== '#add-lesson') return;
+  const box = document.getElementById('add-lesson');
+  if (!box) return;
+  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const first = box.querySelector('input, select');
+  if (first) first.focus({ preventScroll: true });
 }
 
 init();

@@ -4,74 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>教学管理工作台 · 工作台首页</title>
+<link rel="stylesheet" href="/common.css">
 <style>
-  :root {
-    --bg: #f5f7fb;
-    --card: #ffffff;
-    --ink: #1f2937;
-    --muted: #6b7280;
-    --line: #e5e7eb;
-    --accent: #2563eb;
-    --shadow: 0 6px 18px rgba(31, 41, 55, .08);
-    --radius: 14px;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    font-size: 14px;
-    line-height: 1.5;
-  }
-  header {
-    background: linear-gradient(100deg, #ffffff, #eef3ff);
-    border-bottom: 1px solid var(--line);
-    padding: 22px 28px 16px;
-  }
-  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
-  header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
-  nav { display: flex; gap: 8px; flex-wrap: wrap; }
-  nav a {
-    text-decoration: none; color: var(--muted); font-size: 13px;
-    padding: 5px 12px; border: 1px solid var(--line);
-    border-radius: 999px; background: #fff;
-  }
-  nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    padding: 20px;
-    margin-bottom: 20px;
-  }
-  .section-head {
-    display: flex; flex-wrap: wrap; align-items: center;
-    gap: 12px; margin-bottom: 14px;
-  }
-  .section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
-  .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
-  #app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
-  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
-  .st-done { background: #dcfce7; color: #166534; }
-  .st-leave { background: #fef3c7; color: #92400e; }
-  .st-cancel { background: #e5e7eb; color: #4b5563; }
-  .hw-partial { background: #fef3c7; color: #92400e; }
-  .hw-none { background: #e5e7eb; color: #4b5563; }
-  .lv-warn { background: #fef3c7; color: #92400e; }
-  .lv-danger { background: #fee2e2; color: #b91c1c; }
-  .row {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-    background: #f9fafb; border: 1px solid var(--line);
-    border-radius: 10px; padding: 9px 12px; margin-bottom: 8px;
-  }
-  .row .main { font-weight: 600; }
-  .row .meta { color: var(--muted); font-size: 12px; }
-  .row .grow { flex: 1 1 auto; }
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
   .day-title { font-size: 12px; color: var(--accent); font-weight: 700; margin: 12px 0 6px; }
-  .empty { color: #b0b6c2; font-size: 12px; padding: 14px 4px; text-align: center; }
+  /* 周表里「无」原来居中悬在宽行中间，紧贴日期标题左对齐更好读 */
+  #week-box .empty { text-align: left; padding: 4px 2px; }
   .totals { display: flex; flex-wrap: wrap; gap: 28px; margin-bottom: 14px; }
   .totals > div { display: flex; flex-direction: column; }
   .totals span { color: var(--muted); font-size: 12px; }
@@ -81,6 +19,51 @@
   th { color: var(--muted); font-weight: 600; background: #f9fafb; }
   td:last-child, th:last-child { text-align: right; font-weight: 700; }
   a.link { color: var(--accent); font-size: 12px; }
+  .quick { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  .quick a {
+    text-decoration: none; color: var(--accent); font-size: 13px; font-weight: 600;
+    border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 9px; padding: 8px 14px;
+  }
+  .quick a:hover { background: #dbeafe; }
+  .timeline { border-left: 2px solid var(--line); margin-left: 8px; padding-left: 14px; }
+  .tl-item { position: relative; margin-bottom: 10px; }
+  .tl-item::before { content: ''; position: absolute; width: 10px; height: 10px; border-radius: 50%;
+    left: -21px; top: 12px; background: var(--accent); box-shadow: 0 0 0 3px #dbeafe; }
+  .tl-item.st-done::before { background: #16a34a; box-shadow: 0 0 0 3px #dcfce7; }
+  .tl-item.st-leave::before { background: #d97706; box-shadow: 0 0 0 3px #fef3c7; }
+  .tl-item.st-cancel::before { background: #9ca3af; box-shadow: 0 0 0 3px #e5e7eb; }
+  .tl-time { font-size: 12px; font-weight: 700; color: var(--accent); }
+  .bar-row { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; font-size: 12px; }
+  .bar-label { width: 84px; color: var(--muted); flex: 0 0 auto; }
+  .bar-label small { display: block; font-size: 10px; color: #9ca3af; }
+  .bar-track { flex: 1 1 auto; height: 14px; background: #f3f4f6; border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+  .bar-value { width: 62px; text-align: right; font-weight: 700; flex: 0 0 auto; }
+  .bar-fill.done { background: #16a34a; }
+  .bar-fill.partial { background: #d97706; }
+  .bar-fill.none { background: #dc2626; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit,minmax(320px,1fr)); gap: 20px; }
+  .overdue { color: #b91c1c; font-weight: 700; }
+  .metric em { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  /* 备份列表 */
+  .bak-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+  .bak-table th, .bak-table td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); }
+  .bak-table th { color: var(--muted); font-weight: 600; background: #f9fafb; }
+  .bak-table td:last-child, .bak-table th:last-child { text-align: right; font-weight: 400; }
+  .bak-name { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; word-break: break-all; }
+  .bak-table button { font-size: 11px; padding: 3px 9px; }
+
+  @media (max-width: 900px) {
+    .charts { grid-template-columns: 1fr; }
+    .totals { gap: 18px; }
+    .totals strong { font-size: 19px; }
+    .bak-table { display: block; overflow-x: auto; white-space: nowrap; }
+  }
+  @media (max-width: 600px) {
+    .bar-label { width: 62px; }
+    .bar-value { width: 48px; }
+  }
 </style>
 </head>
 <body>
@@ -91,11 +74,25 @@
     <a href="/" class="active">工作台首页</a>
     <a href="/schedule.html">排课与工资</a>
     <a href="/study.html">学习记录</a>
+    <a href="/catalog.html">课程目录</a>
     <a href="/selfrecruit.html">自招销课</a>
+    <a href="/student.html">学员档案</a>
+    <a href="/changelog.html">更新日志</a>
   </nav>
 </header>
 <main>
   <div id="app-error"></div>
+
+  <section class="card">
+    <div class="section-head"><h2>今日概览</h2><span class="hint">一页看清关键指标与常用入口</span></div>
+    <div id="metrics-box" class="metrics"></div>
+    <div class="quick">
+      <a href="/schedule.html#add-lesson">去排课页录一节课</a>
+      <a href="/study.html#record-card">去记一条学习记录</a>
+      <a href="/student.html">查看学员档案</a>
+      <a href="/selfrecruit.html">自招销课</a>
+    </div>
+  </section>
 
   <section class="card">
     <div class="section-head"><h2>今日课表</h2><span id="today-label" class="hint"></span></div>
@@ -118,17 +115,38 @@
   </section>
 
   <section class="card">
-    <div class="section-head"><h2>本月课时与工资</h2><span id="salary-label" class="hint"></span></div>
-    <div id="salary-box"></div>
+    <div class="section-head">
+      <h2>本月课时与工资</h2><span id="salary-label" class="hint"></span>
+      <button type="button" id="salary-toggle" aria-expanded="false">显示</button>
+    </div>
+    <div id="salary-box" hidden></div>
   </section>
 
   <section class="card">
+    <div class="section-head"><h2>课时趋势与作业完成率</h2><span class="hint">原生条形图，不引入第三方框架</span></div>
+    <div class="charts">
+      <div>
+        <h3 style="font-size:14px;margin:0 0 10px">近 4 周完成课时</h3>
+        <div id="hours-chart"></div>
+      </div>
+      <div>
+        <h3 style="font-size:14px;margin:0 0 10px">作业三态分布</h3>
+        <div id="hw-chart"></div>
+        <p id="hw-rate" class="hint"></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="backup">
     <div class="section-head">
-      <h2>数据备份</h2>
-      <span class="hint">在 data/ 下生成带时间戳的副本，不覆盖原数据库</span>
-      <button id="backup-btn">一键备份</button>
+      <h2>数据备份与恢复</h2>
+      <span class="hint">备份在 data/backups/ 与 data/ 下；恢复前会自动把当前库另存为「恢复前快照」</span>
+      <button id="backup-btn">立即备份</button>
+      <button id="backup-refresh">刷新列表</button>
     </div>
     <div id="backup-msg" class="hint"></div>
+    <div id="backup-list"></div>
+    <p class="hint">「核心数据」是机构/学生/排课/学习记录/报课五张表的行数合计；显示「无法读取」的备份已损坏，不能恢复。自动备份保留 14 天，手工命名的快照不会被自动清理。</p>
   </section>
 </main>
 <script src="/index.js"></script>
