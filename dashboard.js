@@ -19,7 +19,17 @@ function fmtNum(v) {
   return n.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
 }
 
-// 变化率：正 ↑、负 ↓、持平 →；比较值为 0 时不做除法，显示「上期为 0」。
+// 金额专用：整数部分加千分位，最多 2 位小数并去掉末尾 0；非数字返回 '0'。
+function fmtMoney(v) {
+  const n = Number(v);
+  if (!isFinite(n)) return '0';
+  const s = n.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+  const parts = s.split('.');
+  return parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') +
+    (parts.length > 1 ? '.' + parts[1] : '');
+}
+
+// 变化率：正 ↑、负 ↓、持平 →；比较值为 0 时不做除法，显示中性文案。
 function deltaHtml(label, metric, compareLabel) {
   if (!metric) {
     return '<span class="delta flat">' + escapeHtml(label) + ' —</span>';
@@ -29,9 +39,10 @@ function deltaHtml(label, metric, compareLabel) {
   let arrow = '→';
   let text = '0.00%';
   if (rate === null || rate === undefined) {
-    cls = Number(metric.current) > 0 ? 'up' : 'flat';
-    arrow = Number(metric.current) > 0 ? '↑' : '→';
-    text = '上期为 0';
+    // 比较期为 0 时涨跌无意义：中性色说人话，不给方向箭头。
+    cls = 'flat';
+    arrow = '';
+    text = Number(metric.current) > 0 ? '新增' : '—';
   } else if (rate > 0) {
     cls = 'up';
     arrow = '↑';
@@ -43,8 +54,11 @@ function deltaHtml(label, metric, compareLabel) {
   }
   const tip = label + '：本期 ' + fmtNum(metric.current) + '，' +
     (compareLabel || '对比期') + ' ' + fmtNum(metric.compare);
+  const body = arrow
+    ? escapeHtml(label) + ' ' + arrow + ' ' + text
+    : escapeHtml(label) + ' ' + text;
   return '<span class="delta ' + cls + '" title="' + escapeHtml(tip) + '">' +
-    escapeHtml(label) + ' ' + arrow + ' ' + text + '</span>';
+    body + '</span>';
 }
 
 function renderBig(id, metric, data, opts) {
@@ -53,8 +67,9 @@ function renderBig(id, metric, data, opts) {
     data.compare_periods.yoy;
   const mLabel = data.compare_periods.mom
     ? ('上月 ' + data.compare_periods.mom) : null;
+  const fmt = opts.money ? fmtMoney : fmtNum;
   let html = '<div class="big-num">' + (opts.prefix || '') +
-    fmtNum(metric.current) + (opts.unit || '') + '</div>';
+    fmt(metric.current) + (opts.unit || '') + '</div>';
   html += '<div class="delta-row">' +
     deltaHtml('同比', metric.yoy, yLabel) +
     deltaHtml('环比', metric.mom, mLabel) + '</div>';
@@ -72,11 +87,11 @@ function renderIncome(data) {
   const b = data.breakdown;
   document.getElementById('income-note').textContent = data.rules.income;
   renderBig('income-box', data.metrics.income, data, {
-    prefix: '¥',
+    prefix: '¥', money: true,
     extra: '<div class="split">' +
-      splitItem('机构代课工资', '¥' + fmtNum(b.institution_salary),
+      splitItem('机构代课工资', '¥' + fmtMoney(b.institution_salary),
         b.institution_hours + ' h · ' + b.institution_count + ' 节完成') +
-      splitItem('自招课费', '¥' + fmtNum(b.self_recruit_fee),
+      splitItem('自招课费', '¥' + fmtMoney(b.self_recruit_fee),
         b.self_recruit_hours + ' h · ' + b.self_recruit_count + ' 节完成') +
       '</div>'
   });
@@ -97,7 +112,7 @@ function renderHours(data) {
 
 function renderHourly(data) {
   renderBig('hourly-box', data.metrics.hourly, data, {
-    prefix: '¥', unit: '/h',
+    prefix: '¥', unit: '/h', money: true,
     extra: '<div class="formula">' + escapeHtml(data.rules.hourly) + '</div>'
   });
 }
@@ -105,16 +120,24 @@ function renderHourly(data) {
 function renderTuoke(data) {
   const t = data.tuoke;
   document.getElementById('tuoke-box').innerHTML =
-    '<div class="big-num">¥' + fmtNum(t.profit) + '</div>' +
+    '<div class="big-num">¥' + fmtMoney(t.profit) + '</div>' +
     '<p class="hint">已完成拓科课次 ' + t.completed_count + ' 次；' +
     escapeHtml(data.rules.tuoke) + '。该利润不计入上方收入与课时。</p>';
 }
 
-function renderDist(boxId, noteId, dist) {
+function renderDist(boxId, noteId, dist, fieldName) {
   document.getElementById(noteId).textContent = '学生总数 ' + dist.total + ' 人';
   const box = document.getElementById(boxId);
   if (!dist.items.length) {
     box.innerHTML = '<div class="empty">暂无学生数据。</div>';
+    return;
+  }
+  // 后端把空值（含纯空格）归为「未填写」；只有这一项时说明没人填过，画空条会误导。
+  const only = dist.items.length === 1 ? dist.items[0] : null;
+  if (only && (only.name === '未填写' || only.name === '未知')) {
+    box.innerHTML = '<div class="empty dist-empty">还没有学生填过' + escapeHtml(fieldName) +
+      '，去「学员档案」补填后这里会自动生成分布。' +
+      '<a href="/student.html">前往学员档案</a></div>';
     return;
   }
   let html = '';
@@ -132,14 +155,14 @@ function renderDist(boxId, noteId, dist) {
 function renderInstitutions(data) {
   const inst = data.institutions;
   document.getElementById('inst-note').textContent =
-    '机构工资合计 ¥' + fmtNum(inst.total_salary);
+    '机构工资合计 ¥' + fmtMoney(inst.total_salary);
   let html = '<table><thead><tr><th>机构</th><th class="num">完成课时</th>' +
     '<th class="num">工资</th><th class="num">占机构工资比例</th></tr></thead><tbody>';
   inst.items.forEach(function (it) {
     html += '<tr>' +
       '<td>' + escapeHtml(it.name) + '</td>' +
       '<td class="num">' + fmtNum(it.hours) + ' h（' + it.completed_count + ' 节完成）</td>' +
-      '<td class="num">¥' + fmtNum(it.salary) + '</td>' +
+      '<td class="num">¥' + fmtMoney(it.salary) + '</td>' +
       '<td class="num">' + it.share + '%</td>' +
       '</tr>';
   });
@@ -149,7 +172,7 @@ function renderInstitutions(data) {
   html += '<tr class="total-row">' +
     '<td>合计</td>' +
     '<td class="num">' + fmtNum(inst.total_hours) + ' h（' + inst.total_completed_count + ' 节完成）</td>' +
-    '<td class="num">¥' + fmtNum(inst.total_salary) + '</td>' +
+    '<td class="num">¥' + fmtMoney(inst.total_salary) + '</td>' +
     '<td class="num">' + (inst.total_salary > 0 ? '100%' : '0%') + '</td>' +
     '</tr></tbody></table>' +
     '<p class="hint">占比以机构工资合计为分母，不含自招课费；无完成课时的机构列示为 0。</p>';
@@ -162,7 +185,7 @@ function renderTrend(trend) {
     box.innerHTML = '<div class="empty">暂无趋势数据。</div>';
     return;
   }
-  const W = 920, H = 250, L = 56, R = 14, T = 16, B = 36;
+  const W = 920, H = 250, L = 64, R = 14, T = 16, B = 36;
   const iw = W - L - R, ih = H - T - B;
   const incomes = trend.map(function (d) { return Number(d.income) || 0; });
   const hours = trend.map(function (d) { return Number(d.hours) || 0; });
@@ -178,7 +201,7 @@ function renderTrend(trend) {
       '" y2="' + gy.toFixed(1) + '" stroke="#e5e7eb" stroke-width="1"/>';
     svg += '<text x="' + (L - 8) + '" y="' + (gy + 4).toFixed(1) +
       '" text-anchor="end" font-size="10" fill="#6b7280">' +
-      fmtNum(maxIncome * (4 - g) / 4) + '</text>';
+      fmtMoney(maxIncome * (4 - g) / 4) + '</text>';
   }
   svg += '<polyline fill="none" stroke="#2563eb" stroke-width="2.5" points="' +
     trend.map(function (d, i) {
@@ -207,8 +230,8 @@ function renderAll(data) {
   renderHours(data);
   renderHourly(data);
   renderTuoke(data);
-  renderDist('source-box', 'source-note', data.sources);
-  renderDist('grade-box', 'grade-note', data.grades);
+  renderDist('source-box', 'source-note', data.sources, '来源');
+  renderDist('grade-box', 'grade-note', data.grades, '年级');
   renderInstitutions(data);
   renderTrend(data.trend);
 }

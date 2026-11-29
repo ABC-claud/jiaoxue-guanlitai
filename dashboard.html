@@ -28,6 +28,8 @@
   .bar-track { flex: 1 1 auto; height: 14px; background: #f3f4f6; border-radius: 999px; overflow: hidden; }
   .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
   .bar-value { width: 120px; text-align: right; font-weight: 700; flex: 0 0 auto; }
+  .dist-empty a { color: var(--accent); text-decoration: none; margin-left: 6px; white-space: nowrap; }
+  .dist-empty a:hover { text-decoration: underline; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
   th { color: var(--muted); font-weight: 600; background: #f9fafb; }
@@ -69,7 +71,7 @@
   <div id="app-error"></div>
 
   <section class="card">
-    <div class="section-head"><h2>统计窗口</h2><span id="window-range" class="hint"></span></div>
+    <div class="section-head"><h2>统计窗口</h2><span id="window-range" class="hint"></span><span class="hint">月：同比去年同月、环比上月；年：同比去年，环比不适用</span></div>
     <div class="ctrl-bar">
       <button type="button" id="btn-month" class="active">按月</button>
       <button type="button" id="btn-year">按年</button>
@@ -78,7 +80,6 @@
       <label for="sel-month">月份</label>
       <select id="sel-month"></select>
     </div>
-    <p class="hint">月窗口：同比对比去年同月，环比对比上月；年窗口：同比对比去年，环比不适用（显示 —）。</p>
   </section>
 
   <section class="card">
