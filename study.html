@@ -4,77 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>教学管理工作台 · 学习记录</title>
+<link rel="stylesheet" href="/common.css">
 <style>
-  :root {
-    --bg: #f5f7fb;
-    --card: #ffffff;
-    --ink: #1f2937;
-    --muted: #6b7280;
-    --line: #e5e7eb;
-    --accent: #2563eb;
-    --shadow: 0 6px 18px rgba(31, 41, 55, .08);
-    --radius: 14px;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    font-size: 14px;
-    line-height: 1.5;
-  }
-  header {
-    background: linear-gradient(100deg, #ffffff, #eef3ff);
-    border-bottom: 1px solid var(--line);
-    padding: 22px 28px 16px;
-  }
-  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
-  header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
-  nav { display: flex; gap: 8px; }
-  nav a {
-    text-decoration: none; color: var(--muted); font-size: 13px;
-    padding: 5px 12px; border: 1px solid var(--line);
-    border-radius: 999px; background: #fff;
-  }
-  nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    padding: 20px;
-    margin-bottom: 20px;
-  }
-  .section-head {
-    display: flex; flex-wrap: wrap; align-items: center;
-    gap: 12px; margin-bottom: 16px;
-  }
-  .section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
-  .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
-  #app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
-  #app-ok { color: #166534; font-weight: 600; margin-bottom: 14px; }
-  button {
-    font: inherit; cursor: pointer; border: 1px solid var(--line);
-    background: #fff; color: var(--ink); border-radius: 9px;
-    padding: 6px 12px; transition: .15s;
-  }
-  button:hover { border-color: var(--accent); color: var(--accent); }
-  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  button.primary:hover { background: #1d4ed8; color: #fff; }
-  button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  button.danger:hover { border-color: #dc2626; color: #dc2626; }
-  input, select, textarea {
-    font: inherit; color: var(--ink); background: #fff;
-    border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
-  }
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
   textarea { width: 100%; resize: vertical; min-height: 64px; }
   .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; }
   .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
   .field.full { grid-column: 1 / -1; }
   .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+
+  /* 课程名联想 */
   .course-wrap { position: relative; }
   .suggest {
     position: absolute; z-index: 20; left: 0; right: 0; top: 100%;
@@ -87,28 +27,47 @@
     border-radius: 0; padding: 8px 10px; background: #fff;
   }
   .suggest button:hover { background: #eef3ff; color: var(--accent); }
-  .course-list, .record-list { display: flex; flex-direction: column; gap: 10px; }
-  .course-row, .record-card {
-    background: #f9fafb; border: 1px solid var(--line);
+  .suggest button.active { background: #eef3ff; color: var(--accent); }
+
+  /* 可搜索下拉（学生）：隐藏 input 存 id，文本框只管过滤与显示 */
+  .combo-wrap { position: relative; }
+
+  /* 讲义照片 */
+  .photo-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+  .photo-grid:empty { display: none; }
+  .photo-item { position: relative; width: 96px; }
+  .photo-item img {
+    width: 96px; height: 72px; object-fit: cover;
+    border: 1px solid var(--line); border-radius: 8px; background: #f9fafb;
+  }
+  .photo-item button { position: absolute; top: -6px; right: -6px; font-size: 11px; padding: 2px 6px; }
+
+  /* 常用语候选 */
+  .phrase-box { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .phrase-box:empty { display: none; }
+  .phrase-label { font-size: 12px; color: var(--muted); align-self: center; }
+  .phrase-item {
+    display: inline-flex; align-items: center; overflow: hidden;
+    border: 1px solid var(--line); border-radius: 999px; background: #fff;
+  }
+  .phrase-item button { border: 0; border-radius: 0; font-size: 12px; padding: 3px 9px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .phrase-item .phrase-del { border-left: 1px solid var(--line); padding: 3px 8px; color: var(--muted); }
+
+  /* 记录列表（课程目录已迁到 /catalog.html，这里不再有课程行） */
+  .record-list { display: flex; flex-direction: column; gap: 10px; }
+  .record-card {
+    background: #fff; border: 1px solid var(--line);
     border-radius: 10px; padding: 10px 12px;
   }
-  .course-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .course-row strong { font-size: 13px; }
-  .course-row .ctext { color: var(--muted); font-size: 12px; flex: 1 1 240px; word-break: break-all; }
-  .course-row .row-actions { display: flex; gap: 6px; margin-left: auto; }
-  .course-row button, .record-card button { font-size: 12px; padding: 3px 8px; }
-  .record-card { background: #fff; }
+  .record-card button { font-size: 12px; padding: 3px 8px; }
   .rc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .rc-head strong { font-size: 14px; }
   .rc-meta { font-size: 12px; color: var(--muted); }
-  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
-  .hw-done { background: #dcfce7; color: #166534; }
-  .hw-partial { background: #fef3c7; color: #92400e; }
-  .hw-none { background: #e5e7eb; color: #4b5563; }
   .rc-body { margin-top: 8px; font-size: 13px; }
   .rc-body .lbl { color: var(--accent); font-weight: 600; }
   .rc-body p { margin: 3px 0 8px; white-space: pre-wrap; word-break: break-word; }
   .rc-actions { display: flex; gap: 6px; margin-top: 8px; }
+
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .toolbar .grow { flex: 1 1 auto; }
   a.btn {
@@ -117,6 +76,7 @@
     border-radius: 9px; padding: 6px 12px;
   }
   a.btn:hover { background: #1d4ed8; }
+
   @media (max-width: 900px) {
     .form-grid { grid-template-columns: 1fr; }
     .field.full { grid-column: 1; }
@@ -131,7 +91,10 @@
     <a href="/">工作台首页</a>
     <a href="/schedule.html">排课与工资</a>
     <a href="/study.html" class="active">学习记录</a>
+    <a href="/catalog.html">课程目录</a>
     <a href="/selfrecruit.html">自招销课</a>
+    <a href="/student.html">学员档案</a>
+    <a href="/changelog.html">更新日志</a>
   </nav>
 </header>
 <main>
@@ -140,18 +103,14 @@
 
   <section class="card">
     <div class="section-head">
-      <h2>课程目录管理</h2>
-      <span class="hint">标准课程名与标准内容；填学习记录时按名称搜索</span>
+      <h2>课程目录</h2>
+      <span class="hint">按专题归档的标准课程名与标准内容；下面填记录时按名称搜索</span>
+      <a class="btn" href="/catalog.html">去课程目录管理</a>
     </div>
-    <div id="course-list" class="course-list"></div>
-    <form id="course-form" class="inline" style="margin-top:14px">
-      <input id="course-name" placeholder="课程名称" style="width:180px" required>
-      <input id="course-content" placeholder="标准内容" style="width:320px">
-      <button type="submit" class="primary">添加课程</button>
-    </form>
+    <div id="course-summary" class="hint" style="margin:0"></div>
   </section>
 
-  <section class="card">
+  <section class="card" id="record-card">
     <div class="section-head">
       <h2 id="record-form-title">新增学习记录</h2>
       <button id="cancel-edit" style="display:none">取消编辑</button>
@@ -163,8 +122,12 @@
           <input id="sr-date" type="date" required>
         </div>
         <div class="field">
-          <label for="sr-student">学生</label>
-          <select id="sr-student"></select>
+          <label for="sr-student-search">学生（输入姓名搜索）</label>
+          <div class="combo-wrap">
+            <input id="sr-student-search" type="text" placeholder="输入姓名，点选或回车选中" autocomplete="off" style="width:100%">
+            <input id="sr-student" type="hidden" value="">
+            <div id="sr-student-suggest" class="suggest"></div>
+          </div>
         </div>
         <div class="field full" id="sr-source-wrap" style="display:none">
           <label for="sr-source">来源排课（机构）</label>
@@ -179,12 +142,26 @@
           </div>
         </div>
         <div class="field full">
-          <label for="sr-content">课程内容（选中课程后自动带出标准内容，可修改）</label>
+          <div class="inline" style="justify-content:space-between">
+            <label for="sr-content">课程内容（选中课程后自动带出标准内容，可修改）</label>
+            <button type="button" data-phrase-kind="content">添加为常用语</button>
+          </div>
           <textarea id="sr-content" placeholder="选中课程后自动填入，可在此基础上修改；保存以修改版为准"></textarea>
+          <div id="phrase-content" class="phrase-box"></div>
         </div>
         <div class="field full">
-          <label for="sr-homework">作业内容</label>
+          <label for="sr-photo-file">讲义照片（可多张）</label>
+          <input id="sr-photo-file" type="file" accept="image/*" multiple>
+          <div id="sr-photo-preview" class="photo-grid"></div>
+          <span class="hint" style="margin-top:2px">图片保存到服务器 data/uploads/，数据库只存相对路径；编辑记录时可取回。</span>
+        </div>
+        <div class="field full">
+          <div class="inline" style="justify-content:space-between">
+            <label for="sr-homework">作业内容</label>
+            <button type="button" data-phrase-kind="homework">添加为常用语</button>
+          </div>
           <textarea id="sr-homework" placeholder="本次作业内容"></textarea>
+          <div id="phrase-homework" class="phrase-box"></div>
         </div>
         <div class="field">
           <label for="sr-status">作业状态</label>
@@ -192,6 +169,7 @@
             <option value="全部完成">全部完成</option>
             <option value="部分完成">部分完成</option>
             <option value="没有写">没有写</option>
+            <option value="今日布置">今日布置</option>
           </select>
         </div>
       </div>
@@ -210,12 +188,17 @@
       <button id="next-week">下一周</button>
     </div>
     <div class="toolbar" style="margin-bottom:14px">
-      <label class="hint" for="filter-student">学生筛选</label>
-      <select id="filter-student"></select>
+      <label class="hint" for="filter-student-search">学生筛选</label>
+      <div class="combo-wrap" style="min-width:160px">
+        <input id="filter-student-search" type="text" placeholder="输入姓名筛选" autocomplete="off">
+        <input id="filter-student" type="hidden" value="">
+        <div id="filter-student-suggest" class="suggest"></div>
+      </div>
       <span class="grow"></span>
       <a id="export-link" class="btn" href="#">下载本周长图</a>
       <a id="export-csv" class="btn" href="#">导出 CSV</a>
-      <a id="export-json" class="btn" href="#">导出 JSON</a>
+      <button type="button" id="export-html">导出链接 HTML</button>
+      <a id="export-html-link" class="btn" href="#" target="_blank" rel="noopener" style="display:none"></a>
     </div>
     <div id="record-list" class="record-list"></div>
     <p class="hint">长图由后端生成 PNG，包含本周日期范围、学生名、每节课的课程名/内容/作业/作业状态，可直接发微信。</p>

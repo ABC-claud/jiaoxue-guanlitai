@@ -4,77 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>教学管理工作台 · 自招学生销课管理</title>
+<link rel="stylesheet" href="/common.css">
 <style>
-  :root {
-    --bg: #f5f7fb;
-    --card: #ffffff;
-    --ink: #1f2937;
-    --muted: #6b7280;
-    --line: #e5e7eb;
-    --accent: #2563eb;
-    --shadow: 0 6px 18px rgba(31, 41, 55, .08);
-    --radius: 14px;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    font-size: 14px;
-    line-height: 1.5;
-  }
-  header {
-    background: linear-gradient(100deg, #ffffff, #eef3ff);
-    border-bottom: 1px solid var(--line);
-    padding: 22px 28px;
-  }
-  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
-  header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
-  nav { display: flex; gap: 8px; flex-wrap: wrap; }
-  nav a {
-    text-decoration: none; color: var(--muted); font-size: 13px;
-    padding: 5px 12px; border: 1px solid var(--line);
-    border-radius: 999px; background: #fff;
-  }
-  nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    padding: 20px;
-    margin-bottom: 20px;
-  }
-  .section-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 16px;
-  }
-  .section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
-  .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
-  #app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
-
-  button {
-    font: inherit;
-    cursor: pointer;
-    border: 1px solid var(--line);
-    background: #fff;
-    color: var(--ink);
-    border-radius: 9px;
-    padding: 6px 12px;
-    transition: .15s;
-  }
-  button:hover { border-color: var(--accent); color: var(--accent); }
-  button.danger:hover { border-color: #dc2626; color: #dc2626; }
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
   form.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  form.inline input {
-    padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
-    background: #fff; color: var(--ink);
-  }
 
   /* ---------- 总览数字条 ---------- */
   .overview { display: flex; flex-wrap: wrap; gap: 28px; margin-bottom: 18px; }
@@ -82,7 +15,7 @@
   .overview span { color: var(--muted); font-size: 12px; }
   .overview strong { font-size: 22px; margin-top: 2px; }
 
-  /* ---------- 学生卡片 ---------- */
+  /* ---------- 学生卡片（本页是网格布局，与排课页的行内列表不同） ---------- */
   .stu-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; }
   .stu-card {
     border: 1px solid var(--line); border-left: 5px solid var(--accent);
@@ -93,7 +26,6 @@
   .stu-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .stu-name { font-size: 16px; font-weight: 700; }
   .stu-remark { color: var(--muted); font-size: 12px; }
-  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 700; }
   .badge-warn { background: #fef3c7; color: #92400e; }
   .badge-danger { background: #fee2e2; color: #b91c1c; }
   .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
@@ -114,7 +46,6 @@
     padding: 4px 8px; margin-bottom: 5px;
   }
   .enroll-row button { font-size: 11px; padding: 2px 7px; margin-left: auto; }
-  .empty { color: #b0b6c2; font-size: 12px; padding: 14px 4px; text-align: center; }
   .stu-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .stu-actions button { font-size: 12px; padding: 4px 9px; }
 
@@ -132,7 +63,10 @@
     <a href="/">工作台首页</a>
     <a href="/schedule.html">排课与工资</a>
     <a href="/study.html">学习记录</a>
+    <a href="/catalog.html">课程目录</a>
     <a href="/selfrecruit.html" class="active">自招销课</a>
+    <a href="/student.html">学员档案</a>
+    <a href="/changelog.html">更新日志</a>
   </nav>
 </header>
 <main>

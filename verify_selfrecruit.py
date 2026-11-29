@@ -58,6 +58,7 @@ if _in_use:
 proc = subprocess.Popen([sys.executable, 'app.py'], cwd=ROOT,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 created = []
+orig_rate = None   # 用户真实自招费率，测试期间临时改，结束时必须原样恢复
 try:
     ready = False
     for _ in range(60):
@@ -84,11 +85,13 @@ try:
     print('[2] 工资统计基线: 完成课时=%s h, 工资总额=¥%s, 机构数=%d' %
           (baseline['total_hours'], baseline['total_salary'], len(baseline['by_institution'])))
 
-    st, rate = jreq('/api/self-recruit/rate')
-    print('[3] 课时费接口:', st, rate)
-    assert rate['rate'] == 200, '默认课时费不是 200'
+    # 费率是用户真实配置，不能假定为 200；先记下现值，测试期间临时设 200，结束时恢复
+    st, cfg = jreq('/api/self-recruit/rate')
+    assert st == 200, ('费率接口失败', st, cfg)
+    orig_rate = cfg['rate']
+    print('[3] 课时费接口: 当前=¥%s/次（测试期间临时设为 200，结束后恢复）' % orig_rate)
     st, rate = jreq('/api/self-recruit/rate', 'PUT', {'rate': 200})
-    assert st == 200 and rate['rate'] == 200
+    assert st == 200 and rate['rate'] == 200, ('临时设置费率失败', st, rate)
 
     # 造 1 个自招学生 + 报 10 次课
     st, stu = jreq('/api/self-recruit/students', 'POST',
@@ -157,29 +160,58 @@ try:
     print('[9] 预警(剩余0):', w['remaining'], w['warning_level'], 'fee=', w['pending_fee'])
     assert w['remaining'] == 0 and w['warning_level'] == 'danger' and w['pending_fee'] == 0
 
-    # 互不干扰：代课学生不能用机构 0；自招学生不能挂真实机构
-    st, bad = jreq('/api/schedule', 'POST', {
-        'date': today.isoformat(), 'institution_id': 0, 'student_id': 1,
-        'course_name': '违规验证', 'hours': 2, 'status': '完成'})
-    print('[10] 代课学生挂机构0 ->', st, bad)
-    assert st == 400, '代课学生不应能用机构 0'
-    st, bad2 = jreq('/api/schedule', 'POST', {
-        'date': today.isoformat(), 'institution_id': 1, 'student_id': sid,
-        'course_name': '违规验证', 'hours': 2, 'status': '完成'})
-    print('[11] 自招学生挂真实机构 ->', st, bad2)
-    assert st == 201 and bad2['institution_id'] == 0, '自招排课应强制机构 0'
-    jreq('/api/schedule/%d' % bad2['id'], 'DELETE')
-    class_ids.append(bad2['id'])
+    # 互不干扰：代课学生不能用机构 0；自招学生挂真实机构会被强制改成 0。
+    # 不硬编码 id：从库里取真实机构与真实代课学生，取不到就明确跳过，不做假通过的断言。
+    st, insts = jreq('/api/institutions')
+    real_inst = insts[0]['id'] if (st == 200 and insts) else None
+    st, all_stu = jreq('/api/students')
+    proxy = next((x for x in all_stu if (x.get('type') or '') != '自招'), None) if st == 200 else None
 
-    # 工资统计不受自招课影响
+    if proxy and real_inst:
+        st, bad = jreq('/api/schedule', 'POST', {
+            'date': today.isoformat(), 'institution_id': 0, 'student_id': proxy['id'],
+            'course_name': '违规验证', 'hours': 2, 'status': '完成'})
+        print('[10] 代课学生挂机构0 ->', st, bad.get('error'))
+        assert st == 400 and '机构' in (bad.get('error') or ''), \
+            ('代课学生不该能用机构 0', st, bad)
+    else:
+        print('[10] 跳过：库内无真实机构或代课学生，无法验证该互斥')
+
+    if real_inst:
+        st, bad2 = jreq('/api/schedule', 'POST', {
+            'date': today.isoformat(), 'institution_id': real_inst, 'student_id': sid,
+            'course_name': '违规验证', 'hours': 2, 'status': '完成'})
+        print('[11] 自招学生挂真实机构 ->', st, 'institution_id=', bad2.get('institution_id'))
+        assert st == 201 and bad2['institution_id'] == 0, ('自招排课应强制机构 0', st, bad2)
+        jreq('/api/schedule/%d' % bad2['id'], 'DELETE')
+        class_ids.append(bad2['id'])
+    else:
+        print('[11] 跳过：库内无真实机构，无法验证该互斥')
+
+    # 工资统计：机构行不受自招课影响；自招课单独成行计入总额（口径：自招收入不再漏账）
+    def org_rows(s):
+        return [x for x in s['by_institution'] if x['institution_id'] != 0]
+
+    def sr_row(s):
+        rows = [x for x in s['by_institution'] if x['institution_id'] == 0]
+        return rows[0] if rows else None
+
     after = salary_now()
-    print('[12] 工资统计（造完自招课后）: 完成课时=%s h, 工资总额=¥%s, 机构数=%d' %
+    print('[12] 工资统计（造完自招课后）: 完成课时=%s h, 工资总额=¥%s, 行数=%d' %
           (after['total_hours'], after['total_salary'], len(after['by_institution'])))
-    assert after['total_hours'] == baseline['total_hours'], '自招课污染了完成课时'
-    assert after['total_salary'] == baseline['total_salary'], '自招课污染了工资总额'
-    assert after['by_institution'] == baseline['by_institution'], '机构工资明细发生变化'
+    assert org_rows(after) == org_rows(baseline), '机构工资明细发生变化'
+
+    b_sr, a_sr = sr_row(baseline), sr_row(after)
+    b_hours = b_sr['hours'] if b_sr else 0.0
+    a_hours = a_sr['hours'] if a_sr else 0.0
+    print('    自招行课时 基线=%s -> 现在=%s（本脚本造 3×2h + 预警 2h = 8h）' %
+          (b_hours, a_hours))
+    assert round(a_hours - b_hours, 2) == 8.0, '自招课时未按 8h 计入工资行'
+    assert round(after['total_hours'] - baseline['total_hours'], 2) == 8.0, '总额未包含自招课时'
+    assert round(after['total_salary'] - baseline['total_salary'], 2) == 8.0 * 200, \
+        '自招工资未按自招费率计入总额'
     assert all(TEST_NAME not in (x.get('name') or '') and WARN_NAME not in (x.get('name') or '')
-               for x in after['by_institution']), '自招学生出现在机构工资统计里'
+               for x in after['by_institution']), '自招学生被当成机构行统计'
 
     # 清理仅本脚本创建的临时数据（删除学生会级联其报课与排课）
     for x in created:
@@ -193,6 +225,13 @@ try:
 
     print('ALL_VERIFY_OK')
 finally:
+    # 先把用户原本的费率写回去，再停服务；恢复失败不能让异常盖掉原始错误
+    if orig_rate is not None:
+        try:
+            jreq('/api/self-recruit/rate', 'PUT', {'rate': orig_rate})
+            print('[恢复] 自招费率已还原为 ¥%s/次' % orig_rate)
+        except Exception as e:
+            print('[警告] 自招费率未能自动还原（原值 %s）：%s' % (orig_rate, e))
     proc.terminate()
     try:
         proc.wait(timeout=5)

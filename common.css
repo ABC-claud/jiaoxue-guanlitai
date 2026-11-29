@@ -1,0 +1,137 @@
+/* 教学管理工作台 · 五页共用样式
+ *
+ * 原先 index/schedule/study/selfrecruit/student 五份 HTML 各自内联同一批基础规则，
+ * 改一次三态配色要同步五处（本轮就已经改过 3 处），后续必然漂移。
+ * 这里只放「五页必须一致」的基础层：变量、骨架、按钮、徽标、行、指标卡、空态。
+ * 页面专属版式（周表网格、弹层、时间线、图表、表单栅格等）仍留在各自页面内。
+ */
+
+:root {
+  --bg: #f5f7fb;
+  --card: #ffffff;
+  --ink: #1f2937;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --accent: #2563eb;
+  --shadow: 0 6px 18px rgba(31, 41, 55, .08);
+  --radius: 14px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+               "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* ---------- 页头与导航 ---------- */
+header {
+  background: linear-gradient(100deg, #ffffff, #eef3ff);
+  border-bottom: 1px solid var(--line);
+  padding: 22px 28px 16px;
+}
+header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+header p { margin: 6px 0 12px; color: var(--muted); font-size: 13px; }
+nav { display: flex; gap: 8px; flex-wrap: wrap; }
+nav a {
+  text-decoration: none; color: var(--muted); font-size: 13px;
+  padding: 5px 12px; border: 1px solid var(--line);
+  border-radius: 999px; background: #fff;
+}
+nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+main { max-width: 1400px; margin: 0 auto; padding: 22px 28px 60px; }
+
+/* ---------- 卡片与区块标题 ---------- */
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 20px;
+  margin-bottom: 20px;
+}
+.section-head {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 12px; margin-bottom: 16px;
+}
+.section-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
+.hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+
+#app-error { color: #b91c1c; font-weight: 600; margin-bottom: 14px; }
+#app-ok { color: #166534; font-weight: 600; margin-bottom: 14px; }
+
+/* ---------- 控件 ---------- */
+button {
+  font: inherit; cursor: pointer; border: 1px solid var(--line);
+  background: #fff; color: var(--ink); border-radius: 9px;
+  padding: 6px 12px; transition: .15s;
+}
+button:hover { border-color: var(--accent); color: var(--accent); }
+button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.primary:hover { background: #1d4ed8; color: #fff; }
+button.danger:hover { border-color: #dc2626; color: #dc2626; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+
+input, select, textarea {
+  font: inherit; color: var(--ink); background: #fff;
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
+}
+
+/* ---------- 状态徽标：排课四态 / 作业三态 / 预警两级 ---------- */
+.badge {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  font-weight: 600; white-space: nowrap;
+}
+.st-plan   { background: #dbeafe; color: #1e40af; }
+.st-done   { background: #dcfce7; color: #166534; }
+.st-leave  { background: #fef3c7; color: #92400e; }
+.st-cancel { background: #e5e7eb; color: #4b5563; }
+.hw-done   { background: #dcfce7; color: #166534; }
+.hw-partial { background: #fef3c7; color: #92400e; }
+.hw-none   { background: #fee2e2; color: #b91c1c; }
+.hw-today  { background: #dbeafe; color: #1e40af; }
+.lv-warn   { background: #fef3c7; color: #92400e; }
+.lv-danger { background: #fee2e2; color: #b91c1c; }
+
+/* ---------- 列表行 ---------- */
+.row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  background: #f9fafb; border: 1px solid var(--line);
+  border-radius: 10px; padding: 9px 12px; margin-bottom: 8px;
+}
+.row .main { font-weight: 600; }
+.row .meta { color: var(--muted); font-size: 12px; }
+.row .grow { flex: 1 1 auto; }
+
+.empty { color: #b0b6c2; font-size: 12px; padding: 14px 4px; text-align: center; }
+
+/* ---------- 指标卡 ---------- */
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.metric {
+  background: #f9fafb; border: 1px solid var(--line);
+  border-radius: 10px; padding: 12px;
+}
+.metric span { display: block; color: var(--muted); font-size: 12px; }
+.metric strong { display: block; font-size: 22px; margin-top: 4px; }
+.metric.warn strong { color: #b45309; }
+.metric.danger strong { color: #b91c1c; }
+
+/* ---------- 基础响应式 ---------- */
+@media (max-width: 900px) {
+  header { padding: 18px 16px 14px; }
+  main { padding: 16px 14px 48px; }
+}
+@media (max-width: 600px) {
+  body { font-size: 13px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric strong { font-size: 19px; }
+  .section-head h2 { font-size: 16px; }
+  .row { padding: 8px 10px; }
+}

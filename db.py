@@ -19,13 +19,24 @@ CREATE TABLE IF NOT EXISTS students (
     name TEXT NOT NULL,
     type TEXT NOT NULL,
     institution_id INTEGER,
-    remark TEXT
+    remark TEXT,
+    grade TEXT,
+    school TEXT,
+    gender TEXT,
+    score REAL,
+    enroll_year TEXT,
+    class_type TEXT,
+    homeroom TEXT,
+    friend_status TEXT
 );
 
 CREATE TABLE IF NOT EXISTS courses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
-    content TEXT
+    content TEXT,
+    topic_id INTEGER,
+    grp TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS schedule (
@@ -36,7 +47,9 @@ CREATE TABLE IF NOT EXISTS schedule (
     course_name TEXT,
     hours REAL NOT NULL DEFAULT 2,
     status TEXT NOT NULL DEFAULT '完成',
-    note TEXT
+    note TEXT,
+    start_time TEXT,
+    end_time TEXT
 );
 
 CREATE TABLE IF NOT EXISTS study_records (
@@ -62,6 +75,22 @@ CREATE TABLE IF NOT EXISTS config (
     key TEXT NOT NULL UNIQUE,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS study_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS course_phrases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    course_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    use_count INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -71,6 +100,25 @@ def init_db():
     conn = sqlite3.connect(DB_PATH)
     try:
         conn.executescript(SCHEMA)
+        # 旧库兼容：现有 7 表结构比早期 SCHEMA 多了这些列，app.py 会用到。
+        # 按实际列做幂等补列，避免新库缺列导致接口 500。
+        extra_columns = {
+            'students': {
+                'grade': 'TEXT', 'school': 'TEXT', 'gender': 'TEXT',
+                'score': 'REAL', 'enroll_year': 'TEXT', 'class_type': 'TEXT',
+                'homeroom': 'TEXT', 'friend_status': 'TEXT',
+            },
+            'courses': {
+                'topic_id': 'INTEGER', 'grp': 'TEXT',
+                'sort_order': 'INTEGER NOT NULL DEFAULT 0',
+            },
+            'schedule': {'start_time': 'TEXT', 'end_time': 'TEXT'},
+        }
+        for table, wanted in extra_columns.items():
+            have = {row[1] for row in conn.execute('PRAGMA table_info(%s)' % table)}
+            for name, decl in wanted.items():
+                if name not in have:
+                    conn.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, decl))
         conn.commit()
     finally:
         conn.close()

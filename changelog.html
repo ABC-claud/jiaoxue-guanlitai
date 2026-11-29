@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 更新日志</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
+  .log-meta { display: flex; flex-wrap: wrap; gap: 22px; margin-bottom: 6px; }
+  .log-meta > div { display: flex; flex-direction: column; }
+  .log-meta span { color: var(--muted); font-size: 12px; }
+  .log-meta strong { font-size: 15px; margin-top: 2px; }
+
+  /* CHANGELOG.md 的极简渲染：只支持标题/列表/段落/粗体/行内代码 */
+  .md { font-size: 13.5px; line-height: 1.75; color: #1f2937; }
+  /* 卡片标题已经是「更新日志」，md 里的一级标题不再重复显示 */
+  .md > h1:first-child { display: none; }
+  .md h1 { font-size: 20px; margin: 0 0 12px; }
+  .md h2 {
+    font-size: 16px; margin: 26px 0 10px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--line); color: var(--accent);
+  }
+  .md h3 { font-size: 14px; margin: 18px 0 8px; }
+  .md p { margin: 0 0 10px; }
+  .md ul { margin: 0 0 12px; padding-left: 20px; }
+  .md li { margin-bottom: 7px; }
+  .md code {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px; background: #f1f5f9; border: 1px solid #e2e8f0;
+    border-radius: 5px; padding: 1px 5px; word-break: break-all;
+  }
+  .md strong { color: #111827; }
+  .md > h2:first-of-type { margin-top: 20px; }
+
+  @media (max-width: 700px) {
+    .md { font-size: 13px; }
+    .log-meta { gap: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>更新日志 · 直接读项目根目录的 CHANGELOG.md，不再四处翻记录</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/catalog.html">课程目录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+    <a href="/student.html">学员档案</a>
+    <a href="/changelog.html" class="active">更新日志</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+  <section class="card">
+    <div class="section-head">
+      <h2>更新日志</h2>
+      <span class="hint">来源 CHANGELOG.md（只读）</span>
+    </div>
+    <div class="log-meta">
+      <div><span>文件修改时间</span><strong id="log-updated">—</strong></div>
+      <div><span>文件大小</span><strong id="log-size">—</strong></div>
+      <div><span>日期条目</span><strong id="log-count">—</strong></div>
+    </div>
+    <div id="log-body" class="md"><span class="hint">加载中…</span></div>
+  </section>
+</main>
+<script src="/changelog.js"></script>
+</body>
+</html>

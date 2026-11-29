@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 学员档案</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
+  select { min-width: 220px; }
+  .btn-link {
+    text-decoration: none; font-size: 12px; font-weight: 600; color: var(--accent);
+    border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 9px; padding: 5px 11px;
+  }
+  .btn-link:hover { background: #dbeafe; }
+  .more-btn { margin-top: 10px; }
+  .list-count { color: var(--muted); font-size: 12px; margin-top: 10px; }
+
+  @media (max-width: 900px) {
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>学员档案 · 排课 + 学习记录 + 作业三态 + 剩余课时，一页聚合</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/catalog.html">课程目录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+    <a href="/student.html" class="active">学员档案</a>
+    <a href="/changelog.html">更新日志</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+  <section class="card">
+    <div class="section-head"><h2>选择学员</h2><span id="student-name-label" class="hint"></span></div>
+    <select id="student-select"></select>
+  </section>
+  <div id="profile-box"></div>
+</main>
+<script src="/student.js"></script>
+</body>
+</html>

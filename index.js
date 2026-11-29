@@ -95,7 +95,7 @@ function renderCharts(d) {
   ];
   const hwBox = document.getElementById('hw-chart');
   if (total <= 0) {
-    hwBox.innerHTML = '<div class="empty">还没有学习记录，记完第一条后这里会显示作业三态分布。</div>';
+    hwBox.innerHTML = '<div class="empty">还没有可统计的作业记录（今日布置不计入三态），记完第一条后这里会显示作业三态分布。</div>';
   } else {
     hwBox.innerHTML = segments.map(function (s) {
       const n = counts[s.key];
@@ -106,7 +106,7 @@ function renderCharts(d) {
     }).join('');
   }
   document.getElementById('hw-rate').textContent = total > 0
-    ? '作业全部完成率 ' + c.homework_completion_rate + '%（口径：全部学习记录的三态分布）'
+    ? '作业全部完成率 ' + c.homework_completion_rate + '%（口径：全部完成/部分完成/没有写三态，今日布置不计入）'
     : '作业全部完成率 —（暂无记录）';
 }
 

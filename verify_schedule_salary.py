@@ -2,8 +2,10 @@
 
 运行：python verify_schedule_salary.py
 只写 data/teaching.db（与 app.py 同一数据库），不修改表结构。
+自清理：本轮创建的机构/学生及其排课在结束时删除，重复运行不会累积脏数据。
 """
 import json
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -11,9 +13,44 @@ import urllib.request
 from datetime import date, timedelta
 
 from app import app
+from db import DB_PATH
 
 BASE = 'http://127.0.0.1:5010'
 results = []
+
+# 本轮创建的测试数据 id，供 cleanup_test_data() 精确删除
+CREATED_INSTITUTIONS = []
+CREATED_STUDENTS = []
+
+
+def cleanup_test_data():
+    """删除本脚本创建的机构/学生及其排课、记录、报课。
+
+    只按 id 精确删除，不按名字匹配，避免误伤真实数据。服务仍在跑也无妨：
+    启动服务用的是独立连接，SQLite 允许跨连接写入。
+    """
+    if not CREATED_INSTITUTIONS and not CREATED_STUDENTS:
+        return 0
+    conn = sqlite3.connect(DB_PATH)
+    removed = 0
+    try:
+        if CREATED_STUDENTS:
+            marks = ','.join('?' * len(CREATED_STUDENTS))
+            for sql in ('DELETE FROM schedule WHERE student_id IN (%s)',
+                        'DELETE FROM study_records WHERE student_id IN (%s)',
+                        'DELETE FROM enrollments WHERE student_id IN (%s)',
+                        'DELETE FROM students WHERE id IN (%s)'):
+                removed += conn.execute(sql % marks, CREATED_STUDENTS).rowcount
+        if CREATED_INSTITUTIONS:
+            marks = ','.join('?' * len(CREATED_INSTITUTIONS))
+            for sql in ('DELETE FROM schedule WHERE institution_id IN (%s)',
+                        'DELETE FROM students WHERE institution_id IN (%s)',
+                        'DELETE FROM institutions WHERE id IN (%s)'):
+                removed += conn.execute(sql % marks, CREATED_INSTITUTIONS).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return removed
 
 
 def call(method, path, body=None):
@@ -41,11 +78,12 @@ def check(label, actual, expected):
 
 
 def scoped_totals(summary, inst_ids):
-    """按本轮新建机构 id 求课时/工资合计，隔离历史遗留测试机构对总额的影响。
+    """按本轮新建机构 id 求课时/工资合计，隔离库内其它机构对总额的影响。
 
-    本脚本重复运行会往同一 SQLite 库累加测试机构，接口顶层 total_hours/total_salary
-    是库内全部机构的汇总，不能直接与本轮期望的绝对值比较，故用本轮机构 id 做作用域
-    隔离。接口顶层汇总字段另由 check_interface_totals 校验其与明细一致。
+    接口顶层 total_hours/total_salary 是库内全部机构的汇总，不能直接与本轮期望的
+    绝对值比较，故用本轮机构 id 做作用域隔离。本脚本虽已自清理，但库里可能存在
+    真实教学数据（或强杀进程留下的残留），隔离仍然必要。接口顶层汇总字段另由
+    check_interface_totals 校验其与明细一致。
     """
     rows = [x for x in summary['by_institution'] if x['institution_id'] in inst_ids]
     return (round(sum(x['hours'] for x in rows), 2),
@@ -96,6 +134,7 @@ def main():
                  {'name': '星辰培训', 'hourly_rate': 260, 'default_hours': 2})
     check('创建机构2 HTTP', s, 201)
     a, b = i1['id'], i2['id']
+    CREATED_INSTITUTIONS.extend([a, b])
     print('  机构1 id=%s 名=%s 课时费=%s' % (a, i1['name'], i1['hourly_rate']))
     print('  机构2 id=%s 名=%s 课时费=%s' % (b, i2['name'], i2['hourly_rate']))
 
@@ -105,6 +144,7 @@ def main():
                   {'name': '验证学生', 'type': '代课', 'institution_id': a, 'remark': ''})
     check('创建排课用学生 HTTP', s, 201)
     sid = stu['id']
+    CREATED_STUDENTS.append(sid)
     print('  学生 id=%s 名=%s' % (sid, stu['name']))
     entries = [
         (d(2), a, 2, '完成', '数学'),
@@ -205,5 +245,10 @@ def main():
 
 
 if __name__ == '__main__':
-    ok = main()
+    try:
+        ok = main()
+    finally:
+        removed = cleanup_test_data()
+        print('\n[清理] 本轮测试数据已删除 %d 行（机构 %d 个、学生 %d 名及其排课）' %
+              (removed, len(CREATED_INSTITUTIONS), len(CREATED_STUDENTS)))
     print('VERIFY_RESULT=' + ('PASS' if ok else 'FAIL'))

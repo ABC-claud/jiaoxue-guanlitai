@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 课程目录</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  /* 页面专属版式；变量/骨架/按钮/徽标/行/指标卡见 /common.css */
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .toolbar .grow { flex: 1 1 auto; }
+  #catalog-search { width: min(300px, 100%); }
+  .new-topic { display: flex; gap: 8px; align-items: center; }
+  .new-topic input { width: 160px; }
+  .stat-line { color: var(--muted); font-size: 12px; margin-top: 10px; }
+
+  /* ---------- 专题卡片：点击标题栏整块折叠 ---------- */
+  .topic-card {
+    background: #fff; border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow); margin-bottom: 14px; overflow: hidden;
+  }
+  .topic-head {
+    display: flex; align-items: center; gap: 10px; padding: 13px 18px;
+    background: linear-gradient(100deg, #fff, #f3f7ff);
+    cursor: pointer; user-select: none;
+  }
+  .topic-card:not(.collapsed) .topic-head { border-bottom: 1px solid var(--line); }
+  .topic-head h2 { margin: 0; font-size: 16px; }
+  .topic-head .cnt { font-size: 12px; color: var(--muted); }
+  .topic-head .topic-acts { display: flex; gap: 6px; margin-left: auto; flex: 0 0 auto; }
+  .topic-head .topic-acts button { font-size: 12px; padding: 3px 9px; }
+  .topic-card.collapsed .topic-body { display: none; }
+  .topic-body { padding: 6px 18px 16px; }
+
+  .fold-ic {
+    border: 0; background: transparent; padding: 0; width: 16px; flex: 0 0 auto;
+    color: var(--accent); font-weight: 700; font-size: 12px; line-height: 1;
+    transition: transform .15s;
+  }
+  .fold-ic:hover { color: var(--accent); }
+  .collapsed > .topic-head .fold-ic,
+  .grp.collapsed > .grp-head .fold-ic { transform: rotate(-90deg); }
+
+  /* ---------- 二级分组 ---------- */
+  .grp { border-left: 3px solid #dbeafe; border-radius: 8px; margin-top: 10px; padding-left: 10px; }
+  .grp-head {
+    display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+    padding: 5px 4px; font-size: 13px;
+  }
+  .grp-head strong { color: #1e40af; }
+  .grp-head .cnt { font-size: 11px; color: var(--muted); }
+  .grp-head .grp-acts { margin-left: auto; display: flex; gap: 6px; }
+  .grp-head .grp-acts button { font-size: 11px; padding: 2px 8px; }
+  .grp.collapsed .grp-body { display: none; }
+  .grp-body { padding-left: 2px; }
+
+  /* ---------- 条目 ---------- */
+  .item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 10px; border-bottom: 1px dashed var(--line); font-size: 13px;
+  }
+  .item:last-child { border-bottom: 0; }
+  .item:hover { background: #f7faff; }
+  .item .nm { flex: 1 1 auto; word-break: break-word; }
+  .item .ct { flex: 0 1 auto; max-width: 42%; color: var(--muted); font-size: 12px;
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .acts { display: flex; gap: 6px; flex: 0 0 auto; opacity: .55; transition: .15s; }
+  .item:hover .acts, .item:focus-within .acts { opacity: 1; }
+  .item .acts button { font-size: 11px; padding: 2px 8px; }
+  .item.renaming { background: #eff6ff; }
+  .item input.rename-input {
+    flex: 1 1 auto; min-width: 0; font: inherit; padding: 3px 7px;
+    border-color: var(--accent);
+  }
+  .add-item { margin-top: 10px; font-size: 12px; }
+  mark { background: #fef08a; color: inherit; padding: 0; }
+
+  /* ---------- 编辑弹层 ---------- */
+  .mask {
+    position: fixed; inset: 0; z-index: 50; background: rgba(15, 23, 42, .45);
+    display: flex; align-items: center; justify-content: center; padding: 20px;
+  }
+  .mask[hidden] { display: none; }
+  .modal {
+    background: #fff; border-radius: var(--radius); padding: 20px;
+    width: min(620px, 100%); max-height: 86vh; overflow: auto;
+    box-shadow: 0 20px 50px rgba(15, 23, 42, .25);
+  }
+  .modal h3 { margin: 0 0 14px; font-size: 16px; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .field.full { grid-column: 1 / -1; }
+  .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .field input, .field select, .field textarea { width: 100%; min-width: 0; }
+  textarea { resize: vertical; min-height: 60px; }
+  .modal-err { color: #b91c1c; font-weight: 600; font-size: 12px; margin-top: 10px; min-height: 16px; }
+  .modal-foot { display: flex; gap: 8px; margin-top: 12px; }
+
+  @media (max-width: 900px) {
+    .form-grid { grid-template-columns: 1fr; }
+    .field.full { grid-column: 1; }
+    .item .acts { opacity: 1; }
+    .item .ct { display: none; }
+    .topic-head { flex-wrap: wrap; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>教学管理工作台</h1>
+  <p>课程目录 · 按专题归档，可折叠展开，条目可增可减可改</p>
+  <nav>
+    <a href="/">工作台首页</a>
+    <a href="/schedule.html">排课与工资</a>
+    <a href="/study.html">学习记录</a>
+    <a href="/catalog.html" class="active">课程目录</a>
+    <a href="/selfrecruit.html">自招销课</a>
+    <a href="/student.html">学员档案</a>
+    <a href="/changelog.html">更新日志</a>
+  </nav>
+</header>
+<main>
+  <div id="app-error"></div>
+  <div id="app-ok"></div>
+
+  <section class="card">
+    <div class="toolbar">
+      <input id="catalog-search" placeholder="搜索课程名或标准内容…" autocomplete="off">
+      <button id="expand-all">全部展开</button>
+      <button id="collapse-all">全部收起</button>
+      <span class="grow"></span>
+      <form id="topic-form" class="new-topic">
+        <input id="topic-name" placeholder="新专题名称" required maxlength="40">
+        <button type="submit" class="primary">+ 新增专题</button>
+      </form>
+    </div>
+    <div id="stat-line" class="stat-line"></div>
+  </section>
+
+  <div id="catalog-box"></div>
+</main>
+
+<div class="mask" id="item-mask" hidden>
+  <div class="modal">
+    <h3 id="item-modal-title">新增课程条目</h3>
+    <div class="form-grid">
+      <div class="field full">
+        <label for="it-name">条目名称</label>
+        <input id="it-name" maxlength="120" placeholder="例如：大气受热过程和垂直分布">
+      </div>
+      <div class="field">
+        <label for="it-topic">所属专题</label>
+        <select id="it-topic"></select>
+      </div>
+      <div class="field">
+        <label for="it-grp">二级分组（可留空）</label>
+        <input id="it-grp" list="grp-options" maxlength="40" placeholder="例如：大气圈">
+        <datalist id="grp-options"></datalist>
+      </div>
+      <div class="field full">
+        <label for="it-content">标准内容（可留空）</label>
+        <textarea id="it-content" placeholder="这节课的标准讲授要点，写学习记录时可参考"></textarea>
+      </div>
+    </div>
+    <div class="modal-err" id="item-error"></div>
+    <div class="modal-foot">
+      <button class="primary" id="item-save">保存</button>
+      <button id="item-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<script src="/catalog.js"></script>
+</body>
+</html>

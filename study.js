@@ -1,6 +1,6 @@
 'use strict';
 
-const HW_STATUSES = ['全部完成', '部分完成', '没有写'];
+const HW_STATUSES = ['全部完成', '部分完成', '没有写', '今日布置'];
 
 const state = {
   weekStart: null,
@@ -9,7 +9,9 @@ const state = {
   editingId: null,
   selectedCourse: null,
   suggestTimer: null,
-  scheduleId: null
+  scheduleId: null,
+  formPhotos: [],
+  studentCombos: null
 };
 
 function fmtDate(d) {
@@ -81,66 +83,143 @@ async function loadBase() {
   state.students = pair[0];
   state.courses = pair[1];
   renderCourseList();
-  fillStudentSelects();
+  syncStudentCombos();
 }
 
-function fillStudentSelects() {
-  const opts = state.students.map(function (s) {
-    return '<option value="' + s.id + '">' + escapeHtml(s.name) + '</option>';
-  }).join('');
-  document.getElementById('sr-student').innerHTML = '<option value="">（不指定学生）</option>' + opts;
-  const prev = document.getElementById('filter-student').value;
-  document.getElementById('filter-student').innerHTML = '<option value="">全部学生</option>' + opts;
-  if (prev) document.getElementById('filter-student').value = prev;
+// ---------- 可搜索学生下拉：输入框负责过滤，隐藏 input 存 id ----------
+function studentOptions(emptyLabel) {
+  return [{ value: '', label: emptyLabel }].concat(state.students.map(function (s) {
+    return { value: String(s.id), label: String(s.name || '') };
+  }));
+}
+
+function makeStudentCombo(hiddenId, searchId, suggestId, emptyLabel) {
+  const hidden = document.getElementById(hiddenId);
+  const search = document.getElementById(searchId);
+  const box = document.getElementById(suggestId);
+  let active = -1;
+  let picking = false;
+
+  function options() { return studentOptions(emptyLabel); }
+  function labelFor(value) {
+    const hit = options().filter(function (o) { return o.value === String(value); })[0];
+    return hit ? hit.label : '';
+  }
+  function display() { search.value = labelFor(hidden.value); }
+  function hide() {
+    box.classList.remove('show');
+    box.innerHTML = '';
+    active = -1;
+  }
+  function filtered() {
+    const q = search.value.trim().toLowerCase();
+    return options().filter(function (o) {
+      return !q || o.label.toLowerCase().indexOf(q) >= 0;
+    }).slice(0, 50);
+  }
+  function highlight() {
+    Array.prototype.forEach.call(box.querySelectorAll('[data-idx]'), function (b, i) {
+      b.classList.toggle('active', i === active);
+    });
+  }
+  function render() {
+    active = -1;
+    const list = filtered();
+    if (!list.length) {
+      box.innerHTML = '<button type="button" disabled style="color:#6b7280">没有匹配的学生</button>';
+    } else {
+      box.innerHTML = list.map(function (o, i) {
+        return '<button type="button" data-idx="' + i + '">' + escapeHtml(o.label) + '</button>';
+      }).join('');
+    }
+    box.classList.add('show');
+  }
+  function pick(o) {
+    picking = true;
+    hidden.value = o.value;
+    search.value = o.label;
+    hide();
+    hidden.dispatchEvent(new Event('change', { bubbles: true }));
+    setTimeout(function () { picking = false; }, 0);
+  }
+
+  search.addEventListener('input', render);
+  search.addEventListener('focus', render);
+  search.addEventListener('keydown', function (e) {
+    const list = filtered();
+    if (e.key === 'Escape') { hide(); return; }
+    if (!box.classList.contains('show')) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      active = Math.min(active + 1, list.length - 1);
+      highlight();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = Math.max(active - 1, 0);
+      highlight();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (active >= 0 && list[active]) pick(list[active]);
+      else if (list.length === 1) pick(list[0]);
+    }
+  });
+  box.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-idx]');
+    if (!b) return;
+    const o = filtered()[Number(b.getAttribute('data-idx'))];
+    if (o) pick(o);
+  });
+  search.addEventListener('blur', function () {
+    setTimeout(function () { if (!picking) display(); }, 150);
+  });
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('.combo-wrap')) hide();
+  });
+
+  return {
+    display: display,
+    hide: hide,
+    sync: function () {
+      const v = String(hidden.value || '');
+      if (v && !options().some(function (o) { return o.value === v; })) hidden.value = '';
+      display();
+    }
+  };
+}
+
+function initStudentCombos() {
+  state.studentCombos = {
+    form: makeStudentCombo('sr-student', 'sr-student-search', 'sr-student-suggest', '（不指定学生）'),
+    filter: makeStudentCombo('filter-student', 'filter-student-search', 'filter-student-suggest', '全部学生')
+  };
+}
+
+function syncStudentCombos() {
+  if (!state.studentCombos) return;
+  state.studentCombos.form.sync();
+  state.studentCombos.filter.sync();
+}
+
+function setFormStudent(id) {
+  document.getElementById('sr-student').value = (id == null || id === '') ? '' : String(id);
+  if (state.studentCombos) state.studentCombos.form.display();
 }
 
 function renderCourseList() {
-  const box = document.getElementById('course-list');
-  if (!state.courses.length) {
-    box.innerHTML = '<span class="hint">课程目录为空，请在下方添加标准课程。</span>';
-    return;
-  }
-  box.innerHTML = state.courses.map(function (c) {
-    return '<div class="course-row">' +
-      '<strong>' + escapeHtml(c.name) + '</strong>' +
-      '<span class="ctext">' + escapeHtml(c.content || '（无标准内容）') + '</span>' +
-      '<span class="row-actions">' +
-      '<button data-course-edit="' + c.id + '">改</button>' +
-      '<button class="danger" data-course-del="' + c.id + '">删</button>' +
-      '</span></div>';
-  }).join('');
-
-  Array.prototype.forEach.call(box.querySelectorAll('[data-course-edit]'), function (b) {
-    b.addEventListener('click', function () {
-      const id = Number(b.getAttribute('data-course-edit'));
-      const c = state.courses.filter(function (x) { return x.id === id; })[0];
-      if (!c) return;
-      const name = window.prompt('课程名称', c.name);
-      if (name === null) return;
-      const content = window.prompt('标准内容', c.content || '');
-      if (content === null) return;
-      api('/api/courses/' + id, {
-        method: 'PUT', headers: JSON_HEADERS,
-        body: JSON.stringify({ name: name.trim(), content: content })
-      }).then(async function () {
-        showOk('课程已更新');
-        await loadBase();
-      }).catch(showError);
-    });
+  // 课程目录的增删改已迁到独立页面（/catalog.html），这里只回一个总数，
+  // 本页仍需要 state.courses 做课程名联想
+  const box = document.getElementById('course-summary');
+  if (!box) return;
+  const topics = {};
+  state.courses.forEach(function (c) {
+    const k = c.topic_name || '未分类';
+    topics[k] = (topics[k] || 0) + 1;
   });
-
-  Array.prototype.forEach.call(box.querySelectorAll('[data-course-del]'), function (b) {
-    b.addEventListener('click', async function () {
-      const id = Number(b.getAttribute('data-course-del'));
-      const c = state.courses.filter(function (x) { return x.id === id; })[0];
-      if (!c || !window.confirm('删除课程「' + c.name + '」？')) return;
-      try {
-        await api('/api/courses/' + id, { method: 'DELETE' });
-        showOk('课程已删除');
-        await loadBase();
-      } catch (err) { showError(err); }
-    });
-  });
+  const names = Object.keys(topics);
+  box.textContent = state.courses.length
+    ? ('目录里共 ' + state.courses.length + ' 条课程，分布在 ' + names.length + ' 个专题：' +
+       names.map(function (n) { return n + ' ' + topics[n] + ' 条'; }).join(' · '))
+    : '课程目录还是空的，先去「课程目录」页建专题和条目，这里就能联想课程名了。';
 }
 
 function hideSuggest() {
@@ -168,6 +247,7 @@ function showSuggest(items) {
       document.getElementById('sr-content').value = c.content || '';
       state.selectedCourse = c;
       hideSuggest();
+      refreshPhrases();
       showOk('已带出标准内容，可直接修改');
     });
   });
@@ -177,6 +257,7 @@ function bindCourseSearch() {
   const input = document.getElementById('sr-course');
   input.addEventListener('input', function () {
     state.selectedCourse = null;
+    refreshPhrases();
     const q = input.value.trim();
     if (state.suggestTimer) clearTimeout(state.suggestTimer);
     if (!q) { hideSuggest(); return; }
@@ -199,7 +280,67 @@ function bindCourseSearch() {
 function statusClass(s) {
   if (s === '全部完成') return 'hw-done';
   if (s === '部分完成') return 'hw-partial';
+  if (s === '今日布置') return 'hw-today';
   return 'hw-none';
+}
+
+// ---------- 讲义照片：新图先暂存，记录保存后上传；已存图可直接删 ----------
+function renderFormPhotos() {
+  const box = document.getElementById('sr-photo-preview');
+  box.innerHTML = state.formPhotos.map(function (p, i) {
+    return '<div class="photo-item"><img src="' + escapeHtml(p.url) + '" alt="讲义照片">' +
+      '<button type="button" class="danger" data-photo-remove="' + i + '">删除</button></div>';
+  }).join('');
+}
+
+function clearFormPhotos() {
+  state.formPhotos.forEach(function (p) {
+    if (p.url && p.url.indexOf('blob:') === 0) URL.revokeObjectURL(p.url);
+  });
+  state.formPhotos = [];
+  renderFormPhotos();
+}
+
+async function uploadFormPhotos(rid) {
+  for (let i = 0; i < state.formPhotos.length; i++) {
+    const p = state.formPhotos[i];
+    if (p.id) continue;
+    const fd = new FormData();
+    fd.append('photo', p.file);
+    const saved = await api('/api/study-records/' + rid + '/photos',
+      { method: 'POST', body: fd });
+    p.id = saved.id;
+    p.url = saved.url;
+  }
+}
+
+// ---------- 常用语：候选按当前课程名 + 类型即时刷新 ----------
+function phraseText(kind) {
+  return document.getElementById(kind === 'content' ? 'sr-content' : 'sr-homework').value;
+}
+
+function renderPhrases(kind, items) {
+  const box = document.getElementById('phrase-' + kind);
+  if (!items.length) { box.innerHTML = ''; return; }
+  box.innerHTML = '<span class="phrase-label">常用语 · 点选填入：</span>' + items.map(function (p) {
+    const short = p.text.length > 32 ? p.text.slice(0, 32) + '…' : p.text;
+    return '<span class="phrase-item">' +
+      '<button type="button" data-phrase-pick="' + p.id +
+      '" title="' + escapeHtml(p.text) + '">' + escapeHtml(short) + '</button>' +
+      '<button type="button" class="phrase-del" data-phrase-del="' + p.id +
+      '" title="删除常用语">×</button></span>';
+  }).join('');
+}
+
+function refreshPhrases() {
+  const course = document.getElementById('sr-course').value.trim();
+  ['content', 'homework'].forEach(function (kind) {
+    const box = document.getElementById('phrase-' + kind);
+    if (!course) { box.innerHTML = ''; return; }
+    api('/api/course-phrases?course_name=' + encodeURIComponent(course) + '&kind=' + kind)
+      .then(function (items) { renderPhrases(kind, items); })
+      .catch(function () { box.innerHTML = ''; });
+  });
 }
 
 function prefillFromSchedule() {
@@ -207,12 +348,13 @@ function prefillFromSchedule() {
   if (q.get('from') !== 'schedule') return;
   state.scheduleId = q.get('schedule_id') || null;
   if (q.get('date')) document.getElementById('sr-date').value = q.get('date');
-  if (q.get('student_id')) document.getElementById('sr-student').value = q.get('student_id');
+  if (q.get('student_id')) setFormStudent(q.get('student_id'));
   if (q.get('course_name')) document.getElementById('sr-course').value = q.get('course_name');
   const inst = q.get('institution_name') || '自招（不挂机构）';
   document.getElementById('sr-source').value =
     (state.scheduleId ? '排课 #' + state.scheduleId + ' · ' : '') + inst;
   document.getElementById('sr-source-wrap').style.display = '';
+  refreshPhrases();
 }
 
 function resetRecordForm() {
@@ -227,6 +369,13 @@ function resetRecordForm() {
   document.getElementById('sr-save').textContent = '保存记录';
   document.getElementById('cancel-edit').style.display = 'none';
   hideSuggest();
+  clearFormPhotos();
+  document.getElementById('phrase-content').innerHTML = '';
+  document.getElementById('phrase-homework').innerHTML = '';
+  if (state.studentCombos) {
+    state.studentCombos.form.hide();
+    state.studentCombos.filter.hide();
+  }
 }
 
 function weekUrls() {
@@ -242,7 +391,6 @@ async function renderRecords() {
   document.getElementById('week-label').textContent = u.start + ' ~ ' + u.end;
   document.getElementById('export-link').href = '/api/study-records/export.png?' + u.qs;
   document.getElementById('export-csv').href = '/api/study-records/export.csv?' + u.qs;
-  document.getElementById('export-json').href = '/api/study-records/export.json?' + u.qs;
   const records = await api('/api/study-records?' + u.qs);
   const box = document.getElementById('record-list');
   if (!records.length) {
@@ -275,12 +423,18 @@ async function renderRecords() {
       if (!r) return;
       state.editingId = id;
       document.getElementById('sr-date').value = r.date;
-      document.getElementById('sr-student').value = r.student_id == null ? '' : String(r.student_id);
+      setFormStudent(r.student_id);
       document.getElementById('sr-course').value = r.course_name || '';
       document.getElementById('sr-content').value = r.content || '';
       document.getElementById('sr-homework').value = r.homework || '';
       document.getElementById('sr-status').value = HW_STATUSES.indexOf(r.homework_status) >= 0
         ? r.homework_status : HW_STATUSES[0];
+      clearFormPhotos();
+      state.formPhotos = (r.photos || []).map(function (p) {
+        return { id: p.id, url: p.url };
+      });
+      renderFormPhotos();
+      refreshPhrases();
       document.getElementById('record-form-title').textContent = '编辑学习记录 #' + id;
       document.getElementById('sr-save').textContent = '保存修改';
       document.getElementById('cancel-edit').style.display = '';
@@ -304,21 +458,7 @@ async function renderRecords() {
 }
 
 function bindEvents() {
-  document.getElementById('course-form').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    const name = document.getElementById('course-name').value.trim();
-    const content = document.getElementById('course-content').value;
-    if (!name) return;
-    try {
-      await api('/api/courses', {
-        method: 'POST', headers: JSON_HEADERS,
-        body: JSON.stringify({ name: name, content: content })
-      });
-      e.target.reset();
-      showOk('课程已添加');
-      await loadBase();
-    } catch (err) { showError(err); }
-  });
+  initStudentCombos();
 
   document.getElementById('record-form').addEventListener('submit', async function (e) {
     e.preventDefault();
@@ -339,12 +479,22 @@ function bindEvents() {
       ? '/api/study-records/' + state.editingId
       : '/api/study-records';
     try {
-      await api(url, {
+      const saved = await api(url, {
         method: state.editingId ? 'PUT' : 'POST',
         headers: JSON_HEADERS,
         body: JSON.stringify(payload)
       });
-      showOk(state.editingId ? '记录已更新' : '记录已保存');
+      let photoMsg = '';
+      try {
+        if (saved && saved.id) await uploadFormPhotos(saved.id);
+      } catch (pe) {
+        photoMsg = '，但照片上传失败：' + pe.message;
+      }
+      if (saved && saved.linked_lesson_completed) {
+        showOk('记录已保存，排课 #' + saved.linked_lesson_completed + ' 已标记完成' + photoMsg);
+      } else {
+        showOk((state.editingId ? '记录已更新' : '记录已保存') + photoMsg);
+      }
       resetRecordForm();
       await loadBase();
       await renderRecords();
@@ -372,6 +522,89 @@ function bindEvents() {
     renderRecords().catch(showError);
   });
 
+  // 讲义照片：先暂存本地预览，保存记录拿到 id 后再逐张上传
+  document.getElementById('sr-photo-file').addEventListener('change', function (e) {
+    Array.prototype.forEach.call(e.target.files, function (f) {
+      if (!f.type || f.type.indexOf('image/') !== 0) return;
+      state.formPhotos.push({ url: URL.createObjectURL(f), file: f });
+    });
+    e.target.value = '';
+    renderFormPhotos();
+  });
+  document.getElementById('sr-photo-preview').addEventListener('click', async function (e) {
+    const b = e.target.closest('[data-photo-remove]');
+    if (!b) return;
+    const i = Number(b.getAttribute('data-photo-remove'));
+    const p = state.formPhotos[i];
+    if (!p) return;
+    try {
+      if (p.id) await api('/api/study-photos/' + p.id, { method: 'DELETE' });
+      if (p.url && p.url.indexOf('blob:') === 0) URL.revokeObjectURL(p.url);
+      state.formPhotos.splice(i, 1);
+      renderFormPhotos();
+    } catch (err) { showError(err); }
+  });
+
+  // 常用语：添加 / 点选填入 / 删除
+  Array.prototype.forEach.call(document.querySelectorAll('[data-phrase-kind]'), function (btn) {
+    btn.addEventListener('click', async function () {
+      const kind = btn.getAttribute('data-phrase-kind');
+      const course = document.getElementById('sr-course').value.trim();
+      const text = phraseText(kind).trim();
+      if (!course || !text) {
+        showError(new Error('请先选好课程并填写' +
+          (kind === 'content' ? '课程内容' : '作业内容')));
+        return;
+      }
+      try {
+        await api('/api/course-phrases', {
+          method: 'POST', headers: JSON_HEADERS,
+          body: JSON.stringify({ course_name: course, kind: kind, text: text })
+        });
+        showOk('已添加为常用语');
+        refreshPhrases();
+      } catch (err) { showError(err); }
+    });
+  });
+  ['content', 'homework'].forEach(function (kind) {
+    const box = document.getElementById('phrase-' + kind);
+    box.addEventListener('click', async function (e) {
+      const pickBtn = e.target.closest('[data-phrase-pick]');
+      const delBtn = e.target.closest('[data-phrase-del]');
+      if (!pickBtn && !delBtn) return;
+      const pid = pickBtn ? pickBtn.getAttribute('data-phrase-pick')
+                          : delBtn.getAttribute('data-phrase-del');
+      try {
+        if (pickBtn) {
+          const items = await api('/api/course-phrases?course_name=' +
+            encodeURIComponent(document.getElementById('sr-course').value.trim()) +
+            '&kind=' + encodeURIComponent(kind));
+          const hit = items.filter(function (x) { return String(x.id) === String(pid); })[0];
+          if (!hit) return;
+          document.getElementById(kind === 'content' ? 'sr-content' : 'sr-homework').value = hit.text;
+          await api('/api/course-phrases/' + pid + '/use', { method: 'POST' });
+        } else {
+          if (!window.confirm('删除这条常用语？')) return;
+          await api('/api/course-phrases/' + pid, { method: 'DELETE' });
+        }
+        refreshPhrases();
+      } catch (err) { showError(err); }
+    });
+  });
+
+  document.getElementById('export-html').addEventListener('click', async function () {
+    const u = weekUrls();
+    try {
+      const info = await api('/api/study-records/export.html?' + u.qs);
+      const a = document.getElementById('export-html-link');
+      a.href = info.url;
+      a.download = info.filename;
+      a.textContent = '打开本周 HTML（' + info.filename + '）';
+      a.style.display = '';
+      showOk('已生成本周 HTML 链接，可打开或下载');
+    } catch (err) { showError(err); }
+  });
+
   bindCourseSearch();
 }
 
@@ -383,7 +616,18 @@ async function init() {
     await loadBase();
     prefillFromSchedule();
     await renderRecords();
+    focusRecordFormIfAsked();
   } catch (err) { showError(err); }
+}
+
+// 首页「去记一条学习记录」带 #record-card 跳过来：滚到表单并聚焦，别只落到页面顶部
+function focusRecordFormIfAsked() {
+  if (window.location.hash !== '#record-card') return;
+  const card = document.getElementById('record-card');
+  if (!card) return;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const target = document.getElementById('sr-course') || document.getElementById('sr-date');
+  if (target) target.focus({ preventScroll: true });
 }
 
 init();

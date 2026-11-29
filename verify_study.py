@@ -1,6 +1,11 @@
-"""学习记录 + 周长图导出：真实启动服务并验证。"""
+"""学习记录 + 周长图导出：真实启动服务并验证。
+
+自清理：验证用课程与学习记录（命名前缀「验证-」「验证课程-」）在结束时删除，
+重复运行不会因同名课程冲突而 400，也不在库里留残留。
+"""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -10,6 +15,31 @@ from pathlib import Path
 
 BASE = 'http://127.0.0.1:5010'
 ROOT = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(ROOT, 'data', 'teaching.db')
+
+# 本脚本专用的数据命名前缀：清理只认这个前缀，不碰真实课程
+VERIFY_PREFIXES = ('验证-%', '验证课程-%')
+
+
+def purge_verify_data():
+    """删除本脚本造的数据：按命名前缀匹配课程与学习记录，返回删除行数。
+
+    只在验证数据上生效（前缀「验证-」「验证课程-」是本脚本的命名约定），
+    真实课程名不带该前缀。
+    """
+    conn = sqlite3.connect(DB_PATH)
+    removed = 0
+    try:
+        where = ' OR '.join(['course_name LIKE ?'] * len(VERIFY_PREFIXES))
+        removed += conn.execute('DELETE FROM study_records WHERE ' + where,
+                                VERIFY_PREFIXES).rowcount
+        where_c = ' OR '.join(['name LIKE ?'] * len(VERIFY_PREFIXES))
+        removed += conn.execute('DELETE FROM courses WHERE ' + where_c,
+                                VERIFY_PREFIXES).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return removed
 
 
 def req(path, method='GET', data=None):
@@ -19,6 +49,9 @@ def req(path, method='GET', data=None):
     with urllib.request.urlopen(r, timeout=15) as resp:
         return resp.status, resp.headers.get('Content-Type', ''), resp.read()
 
+
+# 启动前先清历史残留：同名课程已存在会让 POST /api/courses 直接 400
+print('[0] 启动前清理历史验证数据:', purge_verify_data(), '行')
 
 proc = subprocess.Popen([sys.executable, 'app.py'], cwd=ROOT,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -92,3 +125,7 @@ finally:
         proc.wait(timeout=5)
     except Exception:
         proc.kill()
+    try:
+        print('[清理] 验证课程与学习记录已删除', purge_verify_data(), '行')
+    except Exception as e:  # 清理失败不掩盖上面的验证结论
+        print('[清理] 失败：', e)

@@ -1,8 +1,13 @@
 """教学管理工作台 - Flask 应用入口。"""
 import csv
+import html as html_lib
 import json
 import os
+import re
 import shutil
+import time
+import urllib.parse
+import uuid
 from datetime import date, datetime, timedelta
 from io import BytesIO, StringIO
 
@@ -17,36 +22,110 @@ app = Flask(__name__)
 # 启动时初始化数据库（幂等，重复启动不报错）
 init_db()
 
+# 讲义照片与周报 HTML 都落在 data/ 下，数据库只存相对路径
+UPLOAD_DIR = os.path.join(DATA_DIR, 'uploads')
+EXPORT_DIR = os.path.join(DATA_DIR, 'exports')
+
+
+# 启动自动备份的「坏数据保护」口径：下面几张是业务主数据，行数骤降说明数据可能被误清
+AUTO_BACKUP_TABLES = ('institutions', 'students', 'schedule', 'study_records', 'enrollments')
+AUTO_BACKUP_SHRINK_RATIO = 0.5   # 新库行数不足今日备份的一半，视为骤降
+AUTO_BACKUP_SHRINK_MIN_ROWS = 5  # 今日备份该表至少这么多行才参与判定，避免小基数误伤
+_AUTO_BACKUP_NAME = re.compile(r'^(\d{4}-\d{2}-\d{2})(?:_\d{6})?$')  # 自动备份文件名格式
+
+
+def _table_counts(db_path):
+    """读核心业务表行数；库损坏或缺表时抛 sqlite3.Error。"""
+    conn = sqlite3.connect(db_path)
+    try:
+        return {t: conn.execute('SELECT COUNT(*) FROM %s' % t).fetchone()[0]
+                for t in AUTO_BACKUP_TABLES}
+    finally:
+        conn.close()
+
+
+def _backup_shrink_reason(new_counts, old_counts):
+    """当前库比今日已有备份明显更少时返回原因，否则返回 None。"""
+    if sum(old_counts.values()) == 0:
+        return None                       # 今日备份本来就是空的，覆盖没有损失
+    if sum(new_counts.values()) == 0:
+        return '当前库为空，而今日备份有数据'
+    shrunk = ['%s %d→%d' % (t, old_counts.get(t, 0), new_counts.get(t, 0))
+              for t in AUTO_BACKUP_TABLES
+              if old_counts.get(t, 0) >= AUTO_BACKUP_SHRINK_MIN_ROWS
+              and new_counts.get(t, 0) < old_counts[t] * AUTO_BACKUP_SHRINK_RATIO]
+    return ('行数骤降 ' + '、'.join(shrunk)) if shrunk else None
+
+
+def _prune_old_backups(backup_dir, retention_days):
+    """删除超过保留期的自动备份。
+
+    只认两种文件名：``YYYY-MM-DD.db``（按天备份）和 ``YYYY-MM-DD_HHMMSS.db``（比对失败时的另存）。
+    其余如 ``2026-11-28-pre-residue-cleanup.db`` 是手工命名的快照，一律不碰。
+    """
+    cutoff = date.today() - timedelta(days=retention_days)
+    for fn in os.listdir(backup_dir):
+        if not fn.endswith('.db'):
+            continue
+        m = _AUTO_BACKUP_NAME.match(fn[:-3])
+        if not m:
+            continue
+        if date.fromisoformat(m.group(1)) < cutoff:
+            try:
+                os.remove(os.path.join(backup_dir, fn))
+            except OSError as e:
+                print('[备份告警] 删除过期备份 %s 失败：%s' % (fn, e))
+
 
 def auto_backup(retention_days=14):
-    """启动自动备份：复制 teaching.db 到 data/backups/YYYY-MM-DD.db，清理超过 retention_days 天的旧备份。
+    """启动自动备份：复制 teaching.db 到 data/backups/YYYY-MM-DD.db，并清理超期备份。
 
-    - 按天命名，同一天多次启动会覆盖当天备份（避免堆积）。
-    - 备份失败不阻断启动（打印告警继续），数据安全由 git 与手动备份兜底。
+    - 按天命名，同一天多次启动只保留一份。
+    - 覆盖前做坏数据保护：今天已有备份、而当前库变空或核心表行数骤降时，拒绝覆盖并告警。
+      防的是「用坏数据盖掉好备份」，不是备份写失败。
+    - 比对不了（备份文件读不出来）时另存时间戳副本，同样不覆盖。
+    - 任何异常都不阻断启动。
     """
     if not os.path.isfile(DB_PATH):
         return
     backup_dir = os.path.join(DATA_DIR, 'backups')
     os.makedirs(backup_dir, exist_ok=True)
+    today_path = os.path.join(backup_dir, date.today().isoformat() + '.db')
+
     try:
-        today_name = date.today().isoformat() + '.db'
-        shutil.copy2(DB_PATH, os.path.join(backup_dir, today_name))
-        # 清理超过保留期的旧备份（只清 data/backups 下 .db，不碰手动备份目录外的文件）
-        cutoff = date.today() - timedelta(days=retention_days)
-        for fn in os.listdir(backup_dir):
-            if not fn.endswith('.db'):
-                continue
+        reason = None
+        if os.path.isfile(today_path):
             try:
-                d = date.fromisoformat(fn[:-3])
-            except ValueError:
-                continue
-            if d < cutoff:
-                os.remove(os.path.join(backup_dir, fn))
+                reason = _backup_shrink_reason(_table_counts(DB_PATH), _table_counts(today_path))
+            except sqlite3.Error as e:
+                stamp = datetime.now().strftime('%H%M%S')
+                side = os.path.join(backup_dir, '%s_%s.db' % (date.today().isoformat(), stamp))
+                print('[备份告警] 今日备份无法比对（%s），当前数据另存为 %s，不覆盖原备份'
+                      % (e, os.path.basename(side)))
+                shutil.copy2(DB_PATH, side)
+                _prune_old_backups(backup_dir, retention_days)
+                return
+        if reason:
+            print('[备份告警] 拒绝用当前数据覆盖今日备份 %s：%s。'
+                  % (os.path.basename(today_path), reason))
+            print('           原备份已完整保留；若确认要覆盖，请手动删除该文件后重启。')
+        else:
+            shutil.copy2(DB_PATH, today_path)
+        _prune_old_backups(backup_dir, retention_days)
     except OSError as e:
-        print(f'[备份告警] 启动自动备份失败：{e}')
+        print('[备份告警] 启动自动备份失败：%s' % e)
 
 
 auto_backup()
+
+
+@app.errorhandler(404)
+def api_not_found(error):
+    # 排课/工资页的 api() 直接 res.json()；/api/* 若回 HTML 404，前端会抛
+    # 「操作失败：返回不是合法 JSON（HTTP 404）」。缺失接口一律回 JSON。
+    if request.path.startswith('/api/'):
+        return jsonify({'error': '接口不存在：' + request.path}), 404
+    return error
 
 
 @app.route('/api/health')
@@ -64,24 +143,128 @@ def index_script():
     return send_from_directory(app.root_path, 'index.js')
 
 
+@app.route('/common.css')
+def common_style():
+    """五页共用的基础样式（变量/骨架/按钮/徽标/行/指标卡）。"""
+    return send_from_directory(app.root_path, 'common.css')
+
+
+@app.route('/student.html')
+def student_page():
+    return send_from_directory(app.root_path, 'student.html')
+
+
+@app.route('/student.js')
+def student_script():
+    return send_from_directory(app.root_path, 'student.js')
+
+
+@app.route('/catalog.html')
+def catalog_page():
+    return send_from_directory(app.root_path, 'catalog.html')
+
+
+@app.route('/catalog.js')
+def catalog_script():
+    return send_from_directory(app.root_path, 'catalog.js')
+
+
+@app.route('/changelog.html')
+def changelog_page():
+    return send_from_directory(app.root_path, 'changelog.html')
+
+
+@app.route('/changelog.js')
+def changelog_script():
+    return send_from_directory(app.root_path, 'changelog.js')
+
+
+@app.route('/api/changelog')
+def api_changelog():
+    """返回 CHANGELOG.md 原文与修改时间，供「更新日志」页渲染。
+
+    只读仓库根目录下的固定文件，不接受任何路径参数，避免目录穿越。
+    """
+    path = os.path.join(app.root_path, 'CHANGELOG.md')
+    if not os.path.isfile(path):
+        return jsonify({'error': 'CHANGELOG.md 不存在'}), 404
+    with open(path, encoding='utf-8') as f:
+        text = f.read()
+    return jsonify({'text': text,
+                    'updated_at': datetime.fromtimestamp(os.path.getmtime(path))
+                                          .strftime('%Y-%m-%d %H:%M'),
+                    'size': os.path.getsize(path)})
+
+
 @app.route('/api/dashboard')
 def api_dashboard():
-    """工作台首页聚合：复用现有列表/统计接口的查询与口径，只读现有 7 张表。"""
+    """工作台首页聚合：直连 SQL 聚合，不再内部自调用 4 个路由再 json.loads。
+
+    原先假调 4 个接口会重复建连接、重复序列化，数据量上来会放大；
+    口径与各接口保持一致（只读现有 7 张表），写操作仍走各自接口。
+    """
     today = date.today()
     now_s = today.isoformat()
     monday = today - timedelta(days=today.weekday())
     week_start, week_end = monday.isoformat(), (monday + timedelta(days=6)).isoformat()
+    chart_start = (monday - timedelta(days=21)).isoformat()   # 近 4 周（含本周）
 
-    schedule = json.loads(api_schedule_list().get_data(as_text=True))
-    records = json.loads(api_study_records_list().get_data(as_text=True))
-    salary = json.loads(api_salary_summary().get_data(as_text=True))
-    self_recruit = json.loads(api_self_recruit_students().get_data(as_text=True))
+    conn = _conn()
+    try:
+        lessons = _list(conn.execute(
+            _SCHEDULE_SELECT + ' WHERE s.date>=? AND s.date<=? ORDER BY s.date, s.id',
+            (chart_start, week_end)).fetchall())
+        # 今日布置是「刚布置、还没到检查的时候」，不属于未完成：待补作业与
+        # 三态分布都排除它，分母也排除；记录列表仍照常显示该状态。
+        pending_rows = _list(conn.execute(
+            _STUDY_SELECT + " WHERE sr.homework_status NOT IN ('全部完成','今日布置') "
+                            'ORDER BY sr.date, sr.id').fetchall())
+        hw_rows = conn.execute(
+            "SELECT homework_status, COUNT(*) AS n FROM study_records "
+            "WHERE homework_status<>'今日布置' GROUP BY homework_status").fetchall()
+        salary = _salary_summary_data(conn, 'month', today.year, today.month)
+        overview = _self_recruit_overview(conn)
+    finally:
+        conn.close()
 
-    week_schedule = [x for x in schedule
+    week_schedule = [x for x in lessons
                      if week_start <= str(x.get('date') or '') <= week_end]
     today_schedule = [x for x in week_schedule if x.get('date') == now_s]
-    pending_homework = [x for x in records
-                        if x.get('homework_status') != '全部完成']
+    # 今日指标只算真实占用时段的课；请假/取消单独计数，
+    # 否则「今天 10 节全部取消」会在首页显示成「今日排课 10 节」
+    today_active = [x for x in today_schedule if x.get('status') in CONFLICT_STATUSES]
+
+    pending_homework = []
+    for r in pending_rows:
+        try:
+            r['overdue_days'] = (today - date.fromisoformat(str(r.get('date')))).days
+        except (TypeError, ValueError):
+            r['overdue_days'] = None
+        pending_homework.append(r)
+    # 逾期越久越靠前；日期非法的排最后，不再按 id 顺序糊在一起
+    pending_homework.sort(key=lambda r: (r['overdue_days'] is None,
+                                         -(r['overdue_days'] or 0),
+                                         str(r.get('date') or '')))
+    renewal_warnings = [x for x in overview['items'] if x.get('need_renew')]
+
+    week_hours = round(sum(float(x.get('hours') or 0) for x in week_schedule
+                           if x.get('status') == '完成'), 2)
+    labels = ('3 周前', '2 周前', '上周', '本周')
+    weekly_hours = []
+    for idx, k in enumerate((3, 2, 1, 0)):
+        ws = (monday - timedelta(days=7 * k)).isoformat()
+        we = (monday - timedelta(days=7 * k - 6)).isoformat()
+        hours = round(sum(float(x.get('hours') or 0) for x in lessons
+                          if ws <= str(x.get('date') or '') <= we
+                          and x.get('status') == '完成'), 2)
+        weekly_hours.append({'week': ws, 'range': [ws, we],
+                             'label': labels[idx], 'hours': hours})
+
+    hw_counts = {status: 0 for status in HOMEWORK_STATUSES}
+    for r in hw_rows:
+        if r['homework_status'] in hw_counts:
+            hw_counts[r['homework_status']] = int(r['n'])
+    hw_total = sum(hw_counts.values())
 
     return jsonify({
         'today': now_s,
@@ -89,15 +272,90 @@ def api_dashboard():
         'today_schedule': today_schedule,
         'week_schedule': week_schedule,
         'pending_homework': pending_homework,
-        'renewal_warnings': [x for x in self_recruit['items'] if x.get('need_renew')],
+        'renewal_warnings': renewal_warnings,
         'salary': {
             'period': salary['period'],
             'total_hours': salary['total_hours'],
             'total_salary': salary['total_salary'],
             'by_institution': salary['by_institution'],
         },
-        'warning_threshold': self_recruit['warning_threshold'],
+        'warning_threshold': overview['warning_threshold'],
+        'metrics': {
+            'today_lessons': len(today_active),
+            'today_cancelled': len(today_schedule) - len(today_active),
+            'week_hours': week_hours,
+            'pending_homework': len(pending_homework),
+            'renewal_warnings': len(renewal_warnings),
+        },
+        'charts': {
+            'weekly_hours': weekly_hours,
+            'homework_counts': hw_counts,
+            'homework_completion_rate': (
+                round(hw_counts['全部完成'] * 100.0 / hw_total, 1) if hw_total else 0.0),
+        },
     })
+
+
+@app.route('/api/students/<int:sid>/profile')
+def api_student_profile(sid):
+    """学员档案：按学生聚合基本信息、排课、学习记录/作业三态、自招剩余课时。
+
+    lessons/records 支持 lesson_limit+lesson_offset / record_limit+record_offset 分页
+    （默认每块 20 条），total 与 has_more 由全量统计得出，保证「统计数字」与
+    「能翻到的明细」一致，不再出现统计全量、明细只显示 10 条的对不上。
+    """
+    lesson_limit, lesson_offset = _page_args(request.args, 'lesson', 20)
+    record_limit, record_offset = _page_args(request.args, 'record', 20)
+    conn = _conn()
+    try:
+        st = conn.execute('''
+            SELECT st.id, st.name, st.type, st.remark, st.grade, st.school,
+                   st.gender, st.score, i.name AS institution_name
+            FROM students st LEFT JOIN institutions i ON i.id = st.institution_id
+            WHERE st.id=?''', (sid,)).fetchone()
+        if st is None:
+            return jsonify({'error': '学生不存在'}), 404
+        lessons = _list(conn.execute(
+            _SCHEDULE_SELECT + ' WHERE s.student_id=? ORDER BY s.date DESC, s.id DESC',
+            (sid,)).fetchall())
+        records = _list(conn.execute(
+            _STUDY_SELECT + ''' WHERE (sr.student_id=? OR
+                (sr.student_id IS NULL AND sr.schedule_id IN
+                 (SELECT id FROM schedule WHERE student_id=?)))
+                ORDER BY sr.date DESC, sr.id DESC''', (sid, sid)).fetchall())
+        for r in records:
+            r['linked_via_schedule'] = (
+                r.get('student_id') is None and r.get('schedule_id') is not None)
+        completed = [x for x in lessons if x.get('status') == '完成']
+        hw_counts = {status: 0 for status in HOMEWORK_STATUSES}
+        for r in records:
+            status = r.get('homework_status')
+            if status in hw_counts:
+                hw_counts[status] += 1
+        lesson_page = lessons[lesson_offset:lesson_offset + lesson_limit]
+        record_page = records[record_offset:record_offset + record_limit]
+        sr_item = None
+        if st['type'] == SELF_RECRUIT_TYPE:
+            sr_item = next((x for x in _self_recruit_overview(conn)['items']
+                            if x['id'] == sid), None)
+        return jsonify({
+            'student': dict(st),
+            'stats': {
+                'lessons': len(lessons),
+                'completed_lessons': len(completed),
+                'completed_hours': round(sum(float(x['hours'] or 0) for x in completed), 2),
+                'homework_counts': hw_counts,
+            },
+            'lessons': lesson_page,
+            'lesson_total': len(lessons),
+            'lesson_has_more': lesson_offset + len(lesson_page) < len(lessons),
+            'records': record_page,
+            'record_total': len(records),
+            'record_has_more': record_offset + len(record_page) < len(records),
+            'self_recruit': sr_item,
+        })
+    finally:
+        conn.close()
 
 
 # ==================== 排课与工资统计（新增功能，数据层 7 张表不变） ====================
@@ -110,6 +368,19 @@ def _conn():
 
 def _list(rows):
     return [dict(r) for r in rows]
+
+
+def _page_args(args, name, default_limit):
+    """解析 ``<name>_limit`` / ``<name>_offset``；非法值与负数一律回落默认，不报错。"""
+    try:
+        limit = int(args.get(name + '_limit', default_limit))
+    except (TypeError, ValueError):
+        limit = default_limit
+    try:
+        offset = int(args.get(name + '_offset', 0))
+    except (TypeError, ValueError):
+        offset = 0
+    return max(limit, 0), max(offset, 0)
 
 
 @app.route('/schedule')
@@ -181,13 +452,132 @@ def api_institution_update(iid):
         conn.close()
 
 
+@app.route('/api/institutions/<int:iid>', methods=['DELETE'])
+def api_institution_delete(iid):
+    """删机构。有排课或学生挂靠时拒绝，不级联删。
+
+    机构一旦被删，其历史排课的 institution_id 变成悬空 id：工资统计按机构
+    LEFT JOIN 会整行消失，课时费也会落到「机构#id」这种无名行上。
+    """
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT id,name FROM institutions WHERE id=?', (iid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '机构不存在'}), 404
+        refs = {
+            'schedule': conn.execute('SELECT COUNT(*) FROM schedule WHERE institution_id=?',
+                                     (iid,)).fetchone()[0],
+            'students': conn.execute('SELECT COUNT(*) FROM students WHERE institution_id=?',
+                                     (iid,)).fetchone()[0],
+        }
+        labels = {'schedule': '排课', 'students': '学生'}
+        parts = ['%s %d 条' % (labels[k], refs[k]) for k in labels if refs[k]]
+        if parts:
+            return jsonify({'error': '机构「%s」还有 %s，删除会让这些记录失去归属；'
+                                     '请先删除或改挂' % (row['name'], '、'.join(parts)),
+                            'references': refs}), 409
+        conn.execute('DELETE FROM institutions WHERE id=?', (iid,))
+        conn.commit()
+        return jsonify({'deleted': iid})
+    finally:
+        conn.close()
+
+
 # ---------- 学生（排课关联） ----------
+_STUDENT_SELECT = ('SELECT id,name,type,institution_id,remark,grade,school,gender,score,'
+                   'enroll_year,class_type,homeroom,friend_status '
+                   'FROM students ')
+_GENDERS = ('男', '女', '未填写')
+_CLASS_TYPES = ('1V1', '1V2', '1V3', '1V多')
+_FRIEND_STATUSES = ('是', '否')
+# 班主任候选复用 config 表存 JSON 数组，不新建表、不动 7 张表的字段定义
+HOMEROOM_CANDIDATES_KEY = 'homeroom_candidates'
+
+
+def _student_profile_fields(d, base=None):
+    """解析学生画像字段：年级 grade / 学校 school / 性别 gender / 分数 score。
+
+    分数允许留空（=None）；性别只收 男/女/未填写，其余一律 400，避免出现
+    「男」「男生」「M」三种写法混在库里。
+    """
+    base = dict(base) if base is not None else {}
+    grade = str(d.get('grade', base.get('grade') or '')).strip()
+    school = str(d.get('school', base.get('school') or '')).strip()
+    gender = str(d.get('gender', base.get('gender') or '')).strip() or '未填写'
+    if gender not in _GENDERS:
+        raise _BadInput('gender 只能是 ' + '/'.join(_GENDERS))
+    raw = d.get('score', base.get('score'))
+    if raw is None or str(raw).strip() == '':
+        score = None
+    else:
+        try:
+            score = float(raw)
+        except (TypeError, ValueError):
+            raise _BadInput('score 必须是数字')
+        if score != score or score in (float('inf'), float('-inf')):
+            raise _BadInput('score 必须是数字')
+    return grade, school, gender, score
+
+
+def _student_extra_fields(d, base=None):
+    """解析添加学生表单新增的四个字段：届/班型/班主任/好友状态。
+
+    班型、好友状态是单选，只收约定取值；届与班主任是自由文本（班主任会自动
+    进候选名单），全部允许留空。既有行做部分更新时从 base 取原值。
+    """
+    base = dict(base) if base is not None else {}
+
+    def pick(k):
+        return d[k] if k in d else base.get(k)
+
+    enroll_year = str(pick('enroll_year') or '').strip()
+    class_type = str(pick('class_type') or '').strip()
+    homeroom = str(pick('homeroom') or '').strip()
+    friend_status = str(pick('friend_status') or '').strip()
+    if class_type and class_type not in _CLASS_TYPES:
+        raise _BadInput('班型只能是 ' + '/'.join(_CLASS_TYPES))
+    if friend_status and friend_status not in _FRIEND_STATUSES:
+        raise _BadInput('好友状态只能是 是/否')
+    return enroll_year, class_type, homeroom, friend_status
+
+
+def _homeroom_candidates(conn):
+    row = conn.execute('SELECT value FROM config WHERE key=?',
+                       (HOMEROOM_CANDIDATES_KEY,)).fetchone()
+    if row is None or not row['value']:
+        return []
+    try:
+        data = json.loads(row['value'])
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(x).strip() for x in data if str(x).strip()]
+
+
+def _save_homeroom_candidates(conn, names):
+    conn.execute('INSERT OR REPLACE INTO config(key,value) VALUES(?,?)',
+                 (HOMEROOM_CANDIDATES_KEY, json.dumps(names, ensure_ascii=False)))
+
+
+def _add_homeroom_candidate(conn, name):
+    """录入学生时把班主任名字记进候选；空值/重复不写，返回是否新增。"""
+    name = str(name or '').strip()
+    if not name:
+        return False
+    names = _homeroom_candidates(conn)
+    if name in names:
+        return False
+    names.append(name)
+    _save_homeroom_candidates(conn, names)
+    return True
+
+
 @app.route('/api/students')
 def api_students():
     conn = _conn()
     try:
-        return jsonify(_list(conn.execute(
-            'SELECT id,name,type,institution_id,remark FROM students ORDER BY id').fetchall()))
+        return jsonify(_list(conn.execute(_STUDENT_SELECT + 'ORDER BY id').fetchall()))
     finally:
         conn.close()
 
@@ -198,15 +588,151 @@ def api_student_create():
     name = str(d.get('name', '')).strip()
     if not name:
         return jsonify({'error': 'name 必填'}), 400
+    try:
+        grade, school, gender, score = _student_profile_fields(d)
+        enroll_year, class_type, homeroom, friend_status = _student_extra_fields(d)
+    except _BadInput as e:
+        return jsonify({'error': str(e)}), 400
     conn = _conn()
     try:
         cur = conn.execute(
-            'INSERT INTO students(name,type,institution_id,remark) VALUES(?,?,?,?)',
-            (name, d.get('type', '代课'), d.get('institution_id'), d.get('remark', '')))
+            '''INSERT INTO students(name,type,institution_id,remark,grade,school,gender,score,
+               enroll_year,class_type,homeroom,friend_status)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (name, d.get('type', '代课'), d.get('institution_id'), d.get('remark', ''),
+             grade, school, gender, score, enroll_year, class_type, homeroom, friend_status))
+        _add_homeroom_candidate(conn, homeroom)
         conn.commit()
-        row = conn.execute('SELECT id,name,type,institution_id,remark FROM students WHERE id=?',
-                           (cur.lastrowid,)).fetchone()
+        row = conn.execute(_STUDENT_SELECT + 'WHERE id=?', (cur.lastrowid,)).fetchone()
         return jsonify(dict(row)), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/students/<int:sid>', methods=['PUT'])
+def api_student_update(sid):
+    """改学生姓名/所属机构/备注。类型改动在已有排课时拒绝。
+
+    类型决定排课挂哪个机构：自招学生强制 institution_id=0，代课学生必须挂真实机构。
+    已有排课时改类型，历史课的机构归属和工资口径会跟着错位，所以要求先处理排课。
+    """
+    d = request.get_json(force=True) or {}
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT * FROM students WHERE id=?', (sid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '学生不存在'}), 404
+        name = str(d.get('name', row['name'])).strip()
+        if not name:
+            return jsonify({'error': 'name 必填'}), 400
+        stype = d.get('type', row['type'])
+        if stype not in (SELF_RECRUIT_TYPE, '代课'):
+            return jsonify({'error': 'type 只能是 代课/自招'}), 400
+        if stype != row['type']:
+            used = conn.execute('SELECT COUNT(*) FROM schedule WHERE student_id=?',
+                                (sid,)).fetchone()[0]
+            if used:
+                return jsonify({'error': '该学生已有 %d 节排课，改类型会让这些课的机构归属错位；'
+                                         '请先删除或改挂这些排课' % used}), 409
+        inst = d.get('institution_id', row['institution_id'])
+        try:
+            inst = int(inst) if inst not in (None, '') else None
+        except (TypeError, ValueError):
+            return jsonify({'error': 'institution_id 不合法'}), 400
+        if stype == SELF_RECRUIT_TYPE:
+            inst = None
+        elif inst is not None and conn.execute(
+                'SELECT 1 FROM institutions WHERE id=?', (inst,)).fetchone() is None:
+            return jsonify({'error': '机构不存在'}), 400
+        remark = d.get('remark', row['remark'])
+        try:
+            grade, school, gender, score = _student_profile_fields(d, row)
+            enroll_year, class_type, homeroom, friend_status = _student_extra_fields(d, row)
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
+        conn.execute('''UPDATE students SET name=?,type=?,institution_id=?,remark=?,
+                        grade=?,school=?,gender=?,score=?,enroll_year=?,class_type=?,
+                        homeroom=?,friend_status=? WHERE id=?''',
+                     (name, stype, inst, remark, grade, school, gender, score,
+                      enroll_year, class_type, homeroom, friend_status, sid))
+        _add_homeroom_candidate(conn, homeroom)
+        conn.commit()
+        out = conn.execute(_STUDENT_SELECT + 'WHERE id=?', (sid,)).fetchone()
+        return jsonify(dict(out))
+    finally:
+        conn.close()
+
+
+@app.route('/api/students/<int:sid>', methods=['DELETE'])
+def api_student_delete(sid):
+    """删学生。有排课/学习记录/报课时拒绝，不级联删。
+
+    级联删会让「删错一个学生」直接带走他的全部课时与工资依据；孤儿记录更难查。
+    自招学生的级联删在自招销课页走单独入口，那里语义明确。
+    """
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT id,name,type FROM students WHERE id=?', (sid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '学生不存在'}), 404
+        if row['type'] == SELF_RECRUIT_TYPE:
+            return jsonify({'error': '自招学生请到「自招销课」页删除（那里会一并清理报课记录）'}), 409
+        refs = {
+            'schedule': conn.execute('SELECT COUNT(*) FROM schedule WHERE student_id=?',
+                                     (sid,)).fetchone()[0],
+            'study_records': conn.execute('SELECT COUNT(*) FROM study_records WHERE student_id=?',
+                                          (sid,)).fetchone()[0],
+            'enrollments': conn.execute('SELECT COUNT(*) FROM enrollments WHERE student_id=?',
+                                        (sid,)).fetchone()[0],
+        }
+        labels = {'schedule': '排课', 'study_records': '学习记录', 'enrollments': '报课'}
+        parts = ['%s %d 条' % (labels[k], refs[k]) for k in labels if refs[k]]
+        if parts:
+            return jsonify({'error': '该学生还有 %s，删除后这些记录会变成孤儿；'
+                                     '请先删除对应记录或改挂学生' % '、'.join(parts),
+                            'references': refs}), 409
+        conn.execute('DELETE FROM students WHERE id=?', (sid,))
+        conn.commit()
+        return jsonify({'deleted': sid})
+    finally:
+        conn.close()
+
+
+# ---------- 班主任候选（随学生录入自动积累，可删） ----------
+@app.route('/api/homeroom-candidates')
+def api_homeroom_candidates_get():
+    conn = _conn()
+    try:
+        return jsonify({'candidates': _homeroom_candidates(conn)})
+    finally:
+        conn.close()
+
+
+@app.route('/api/homeroom-candidates', methods=['POST'])
+def api_homeroom_candidates_add():
+    d = request.get_json(force=True) or {}
+    name = str(d.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'name 必填'}), 400
+    conn = _conn()
+    try:
+        added = _add_homeroom_candidate(conn, name)
+        return jsonify({'candidates': _homeroom_candidates(conn), 'added': added}), \
+            (201 if added else 200)
+    finally:
+        conn.close()
+
+
+@app.route('/api/homeroom-candidates', methods=['DELETE'])
+def api_homeroom_candidates_delete():
+    name = str(request.args.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'name 必填'}), 400
+    conn = _conn()
+    try:
+        names = [x for x in _homeroom_candidates(conn) if x != name]
+        _save_homeroom_candidates(conn, names)
+        return jsonify({'candidates': names, 'deleted': name})
     finally:
         conn.close()
 
@@ -216,6 +742,113 @@ _SCHEDULE_SELECT = '''SELECT s.*, i.name AS institution_name, st.name AS student
     FROM schedule s
     LEFT JOIN institutions i ON i.id = s.institution_id
     LEFT JOIN students st ON st.id = s.student_id '''
+
+# 排课状态：计划=预排待上（默认，不计工资）；完成=已上（计工资）；请假/取消=不占用时段
+SCHEDULE_STATUSES = ('计划', '完成', '请假', '取消')
+# 参与撞课检测的状态：计划与完成都要真实占用该时段
+CONFLICT_STATUSES = ('计划', '完成')
+_STATUS_HINT = 'status 只能是 计划/完成/请假/取消'
+
+
+# ---------- 排课时段与撞课校验 ----------
+def _req_date(value, field='date'):
+    """日期入参校验：必须是 YYYY-MM-DD 且真实存在。
+
+    只判空会让 ``2026-13-45`` 直接入库；周视图与工资统计都按字符串比较日期，
+    脏数据不会报错，只会静默错位（2026-13-45 排在本年所有日期之后）。
+    """
+    text = str(value or '').strip()
+    if not text:
+        raise _BadInput(field + ' 必填')
+    try:
+        if datetime.strptime(text, '%Y-%m-%d').strftime('%Y-%m-%d') != text:
+            raise ValueError
+    except ValueError:
+        raise _BadInput(field + ' 须为 YYYY-MM-DD 格式的真实日期')
+    return text
+
+
+def _req_time_range(d):
+    """解析起止时段；两者都空表示不设时段（兼容历史数据），只填一个视为非法。"""
+    start = str(d.get('start_time') or '').strip()
+    end = str(d.get('end_time') or '').strip()
+    if not start and not end:
+        return None, None
+    if not start or not end:
+        raise _BadInput('开始时间与结束时间必须同时填写')
+    for value in (start, end):
+        try:
+            if datetime.strptime(value, '%H:%M').strftime('%H:%M') != value:
+                raise ValueError
+        except ValueError:
+            raise _BadInput('时间格式须为 HH:MM（24 小时制，如 09:30）')
+    if start >= end:
+        raise _BadInput('结束时间必须晚于开始时间')
+    return start, end
+
+
+def _hours_from_range(start, end, fallback):
+    """填了起止时段时以时段为准推导课时；无时段时沿用传入课时。
+
+    工资按课时发放、撞课按时段判断，两者必须同源，否则会出现 3 小时时段只记 2h。
+    """
+    if not start or not end:
+        return fallback
+    h1, m1 = (int(x) for x in start.split(':'))
+    h2, m2 = (int(x) for x in end.split(':'))
+    minutes = (h2 * 60 + m2) - (h1 * 60 + m1)
+    if minutes <= 0:
+        return fallback
+    return round(minutes / 60.0, 2)
+
+
+def _conflicting_lessons(conn, lesson_date, start, end, exclude_id=None):
+    """同日时段重叠检测：计划与完成都参与；请假/取消与无时段的课不参与。"""
+    if not start or not end:
+        return []
+    marks = ','.join('?' * len(CONFLICT_STATUSES))
+    rows = conn.execute('''
+        SELECT s.id, s.course_name, s.start_time, s.end_time, st.name AS student_name
+        FROM schedule s
+        LEFT JOIN students st ON st.id = s.student_id
+        WHERE s.date=? AND s.status IN (%s)
+          AND s.start_time IS NOT NULL AND s.start_time<>''
+          AND s.end_time IS NOT NULL AND s.end_time<>''
+          AND s.start_time < ? AND s.end_time > ?''' % marks,
+        (lesson_date,) + CONFLICT_STATUSES + (end, start)).fetchall()
+    return [r for r in rows if exclude_id is None or r['id'] != exclude_id]
+
+
+def _conflict_error(conflicts):
+    if not conflicts:
+        return None
+    first = conflicts[0]
+    who = first['student_name'] or '未指定学生'
+    desc = '%s %s-%s（%s）' % (who, first['start_time'], first['end_time'],
+                              first['course_name'] or '未命名课程')
+    more = '，另有 %d 节' % (len(conflicts) - 1) if len(conflicts) > 1 else ''
+    return '撞课：与同日 %s的时段重叠%s' % (desc, more)
+
+
+def _conflict_payload(conflicts):
+    """撞课时返回给前端的完整信息：文案 + 全部冲突课明细。
+
+    只给一句「与同日某课重叠，另有 2 节」时，用户还得自己去周表里翻。
+    带上 id/时段/学生/课程，前端才能就地列出并直接打开要改的那一节。
+    """
+    err = _conflict_error(conflicts)
+    if not err:
+        return None
+    return {
+        'error': err,
+        'conflicts': [{
+            'id': c['id'],
+            'student_name': c['student_name'] or '',
+            'start_time': c['start_time'],
+            'end_time': c['end_time'],
+            'course_name': c['course_name'] or '',
+        } for c in conflicts],
+    }
 
 
 @app.route('/api/schedule')
@@ -241,13 +874,14 @@ def api_schedule_list():
 @app.route('/api/schedule', methods=['POST'])
 def api_schedule_create():
     d = request.get_json(force=True) or {}
-    if not d.get('date'):
-        return jsonify({'error': 'date 必填'}), 400
     status = d.get('status', '完成')
-    if status not in ('完成', '请假', '取消'):
-        return jsonify({'error': 'status 只能是 完成/请假/取消'}), 400
+    if status not in SCHEDULE_STATUSES:
+        return jsonify({'error': _STATUS_HINT}), 400
     try:
+        lesson_date = _req_date(d.get('date'))
         hours = _req_number(d.get('hours', 2), 'hours', minimum=0)
+        start_time, end_time = _req_time_range(d)
+        hours = _hours_from_range(start_time, end_time, hours)
     except _BadInput as e:
         return jsonify({'error': str(e)}), 400
     conn = _conn()
@@ -259,11 +893,16 @@ def api_schedule_create():
         inst_id, err = _resolve_institution_for_student(conn, student_id, d.get('institution_id'))
         if err:
             return jsonify({'error': err}), 400
+        if status in CONFLICT_STATUSES:
+            payload = _conflict_payload(
+                _conflicting_lessons(conn, lesson_date, start_time, end_time))
+            if payload:
+                return jsonify(payload), 400
         cur = conn.execute(
-            '''INSERT INTO schedule(date,institution_id,student_id,course_name,hours,status,note)
-               VALUES(?,?,?,?,?,?,?)''',
-            (d['date'], inst_id, student_id, d.get('course_name', ''),
-             hours, status, d.get('note', '')))
+            '''INSERT INTO schedule(date,institution_id,student_id,course_name,hours,status,note,start_time,end_time)
+               VALUES(?,?,?,?,?,?,?,?,?)''',
+            (lesson_date, inst_id, student_id, d.get('course_name', ''),
+             hours, status, d.get('note', ''), start_time, end_time))
         conn.commit()
         row = conn.execute(_SCHEDULE_SELECT + ' WHERE s.id=?', (cur.lastrowid,)).fetchone()
         return jsonify(dict(row)), 201
@@ -274,22 +913,55 @@ def api_schedule_create():
 @app.route('/api/schedule/<int:sid>', methods=['PUT'])
 def api_schedule_update(sid):
     d = request.get_json(force=True) or {}
-    allowed = ('date', 'institution_id', 'student_id', 'course_name', 'hours', 'status', 'note')
+    allowed = ('date', 'institution_id', 'student_id', 'course_name', 'hours',
+               'status', 'note', 'start_time', 'end_time')
     fields = {k: d[k] for k in allowed if k in d}
-    if 'status' in fields and fields['status'] not in ('完成', '请假', '取消'):
-        return jsonify({'error': 'status 只能是 完成/请假/取消'}), 400
+    if 'status' in fields and fields['status'] not in SCHEDULE_STATUSES:
+        return jsonify({'error': _STATUS_HINT}), 400
+    if 'date' in fields:
+        try:
+            fields['date'] = _req_date(fields['date'])
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
     if 'hours' in fields:
         try:
             fields['hours'] = _req_number(fields['hours'], 'hours', minimum=0)
         except _BadInput as e:
             return jsonify({'error': str(e)}), 400
+    need_time_check = any(k in fields for k in ('date', 'start_time', 'end_time'))
+    # 改状态也可能制造撞课（如请假→完成），必须走同一套校验
+    need_conflict_check = need_time_check or 'status' in fields
     conn = _conn()
     try:
-        if 'student_id' in fields or 'institution_id' in fields:
-            old = conn.execute('SELECT student_id,institution_id FROM schedule WHERE id=?',
-                               (sid,)).fetchone()
+        old = None
+        if need_conflict_check or any(k in fields for k in ('student_id', 'institution_id', 'hours')):
+            old = conn.execute('SELECT * FROM schedule WHERE id=?', (sid,)).fetchone()
             if old is None:
                 return jsonify({'error': '排课不存在'}), 404
+        if need_time_check:
+            try:
+                start_time, end_time = _req_time_range({
+                    'start_time': fields.get('start_time', old['start_time']),
+                    'end_time': fields.get('end_time', old['end_time'])})
+            except _BadInput as e:
+                return jsonify({'error': str(e)}), 400
+            fields['start_time'] = start_time or ''
+            fields['end_time'] = end_time or ''
+            fields['hours'] = _hours_from_range(start_time, end_time,
+                                               fields.get('hours', old['hours']))
+        elif 'hours' in fields:
+            # 时段未变时，课时仍以已有时间为准，避免手改课时与时段脱节
+            fields['hours'] = _hours_from_range(old['start_time'], old['end_time'],
+                                               fields['hours'])
+        if need_conflict_check:
+            if fields.get('status', old['status']) in CONFLICT_STATUSES:
+                payload = _conflict_payload(_conflicting_lessons(
+                    conn, fields.get('date', old['date']),
+                    fields.get('start_time', old['start_time']),
+                    fields.get('end_time', old['end_time']), sid))
+                if payload:
+                    return jsonify(payload), 400
+        if 'student_id' in fields or 'institution_id' in fields:
             sv = fields.get('student_id', old['student_id'])
             try:
                 fields['student_id'] = _req_int(sv, 'student_id')
@@ -317,13 +989,19 @@ def api_schedule_update(sid):
 def api_schedule_status(sid):
     d = request.get_json(force=True) or {}
     status = d.get('status')
-    if status not in ('完成', '请假', '取消'):
-        return jsonify({'error': 'status 只能是 完成/请假/取消'}), 400
+    if status not in SCHEDULE_STATUSES:
+        return jsonify({'error': _STATUS_HINT}), 400
     conn = _conn()
     try:
-        cur = conn.execute('UPDATE schedule SET status=? WHERE id=?', (status, sid))
-        if cur.rowcount == 0:
+        row = conn.execute('SELECT * FROM schedule WHERE id=?', (sid,)).fetchone()
+        if row is None:
             return jsonify({'error': '排课不存在'}), 404
+        if status in CONFLICT_STATUSES:
+            payload = _conflict_payload(_conflicting_lessons(
+                conn, row['date'], row['start_time'], row['end_time'], sid))
+            if payload:
+                return jsonify(payload), 400
+        conn.execute('UPDATE schedule SET status=? WHERE id=?', (status, sid))
         conn.commit()
         return jsonify({'id': sid, 'status': status})
     finally:
@@ -344,6 +1022,67 @@ def api_schedule_delete(sid):
 
 
 # ---------- 工资统计：仅 status='完成' 计入课时与工资 ----------
+def _salary_summary_data(conn, window, year, month):
+    """工资汇总口径（路由与首页共用）。
+
+    仅「完成」的课计入课时与工资；机构课按机构课时费，自招课（institution_id=0）
+    按自招统一费率单独成行，避免漏在机构汇总之外。
+    """
+    if window == 'month':
+        start = '%04d-%02d-01' % (year, month)
+        ny, nm = (year + 1, 1) if month == 12 else (year, month + 1)
+        end = '%04d-%02d-01' % (ny, nm)
+        period = '%04d-%02d' % (year, month)
+    else:
+        start = '%04d-01-01' % year
+        end = '%04d-01-01' % (year + 1)
+        period = '%04d' % year
+
+    rows = conn.execute('''
+        SELECT i.id AS institution_id, i.name, i.hourly_rate,
+               COALESCE(SUM(CASE WHEN s.status='完成' THEN s.hours ELSE 0 END),0) AS hours,
+               COALESCE(SUM(CASE WHEN s.status='完成' THEN 1 ELSE 0 END),0) AS completed_count
+        FROM institutions i
+        LEFT JOIN schedule s ON s.institution_id=i.id AND s.institution_id<>0
+             AND s.date>=? AND s.date<?
+        GROUP BY i.id ORDER BY i.id''', (start, end)).fetchall()
+    items = []
+    total_hours = 0.0
+    total_salary = 0.0
+    for r in rows:
+        hours = round(float(r['hours']), 2)
+        rate = float(r['hourly_rate'])
+        salary = round(hours * rate, 2)
+        items.append({'institution_id': r['institution_id'], 'name': r['name'],
+                      'hourly_rate': rate, 'hours': hours,
+                      'completed_count': int(r['completed_count']), 'salary': salary})
+        total_hours = round(total_hours + hours, 2)
+        total_salary = round(total_salary + salary, 2)
+    sr = conn.execute('''
+        SELECT COALESCE(SUM(s.hours),0) AS hours,
+               COUNT(*) AS completed_count
+        FROM schedule s
+        WHERE s.institution_id=? AND s.status='完成'
+          AND s.date>=? AND s.date<?''',
+        (SELF_RECRUIT_INSTITUTION_ID, start, end)).fetchone()
+    sr_hours = round(float(sr['hours']), 2)
+    sr_count = int(sr['completed_count'])
+    self_recruit = None
+    if sr_count:
+        sr_rate = round(float(_self_recruit_rate(conn)), 2)
+        sr_salary = round(sr_hours * sr_rate, 2)
+        self_recruit = {'institution_id': SELF_RECRUIT_INSTITUTION_ID,
+                        'name': '自招（不挂机构）',
+                        'hourly_rate': sr_rate, 'hours': sr_hours,
+                        'completed_count': sr_count, 'salary': sr_salary}
+        items.append(self_recruit)
+        total_hours = round(total_hours + sr_hours, 2)
+        total_salary = round(total_salary + sr_salary, 2)
+    return {'window': window, 'period': period, 'range': [start, end],
+            'total_hours': total_hours, 'total_salary': total_salary,
+            'by_institution': items, 'self_recruit': self_recruit}
+
+
 @app.route('/api/salary/summary')
 def api_salary_summary():
     window = request.args.get('window', 'month')
@@ -356,55 +1095,27 @@ def api_salary_summary():
         month = int(request.args.get('month', today.month))
     except (TypeError, ValueError):
         month = today.month
-
-    if window == 'month':
-        if month < 1 or month > 12:
-            return jsonify({'error': 'month 必须是 1-12'}), 400
-        start = '%04d-%02d-01' % (year, month)
-        ny, nm = (year + 1, 1) if month == 12 else (year, month + 1)
-        end = '%04d-%02d-01' % (ny, nm)
-        period = '%04d-%02d' % (year, month)
-    else:
-        start = '%04d-01-01' % year
-        end = '%04d-01-01' % (year + 1)
-        period = '%04d' % year
+    if window == 'month' and (month < 1 or month > 12):
+        return jsonify({'error': 'month 必须是 1-12'}), 400
 
     conn = _conn()
     try:
-        rows = conn.execute('''
-            SELECT i.id AS institution_id, i.name, i.hourly_rate,
-                   COALESCE(SUM(CASE WHEN s.status='完成' THEN s.hours ELSE 0 END),0) AS hours,
-                   COALESCE(SUM(CASE WHEN s.status='完成' THEN 1 ELSE 0 END),0) AS completed_count
-            FROM institutions i
-            LEFT JOIN schedule s ON s.institution_id=i.id AND s.institution_id<>0
-                 AND s.date>=? AND s.date<?
-            GROUP BY i.id ORDER BY i.id''', (start, end)).fetchall()
-        items = []
-        total_hours = 0.0
-        total_salary = 0.0
-        for r in rows:
-            hours = round(float(r['hours']), 2)
-            rate = float(r['hourly_rate'])
-            salary = round(hours * rate, 2)
-            items.append({'institution_id': r['institution_id'], 'name': r['name'],
-                          'hourly_rate': rate, 'hours': hours,
-                          'completed_count': int(r['completed_count']), 'salary': salary})
-            total_hours = round(total_hours + hours, 2)
-            total_salary = round(total_salary + salary, 2)
-        return jsonify({'window': window, 'period': period, 'range': [start, end],
-                        'total_hours': total_hours, 'total_salary': total_salary,
-                        'by_institution': items})
+        return jsonify(_salary_summary_data(conn, window, year, month))
     finally:
         conn.close()
 
 
-# ==================== 学习记录 + 周长图导出（数据层沿用已有 7 张表） ====================
-# study_records 已有 date/student_id/course_name/content/homework/homework_status 字段，
-# 无需改动表结构；作业状态取值在接口层限定为下列三态。
+# ==================== 学习记录 + 周长图导出 ====================
+# study_records 原有 date/student_id/course_name/content/homework/homework_status 字段不变；
+# 作业状态扩为四态，但工作台/学员档案里的「三态分布」仍只统计前三态。
 HOMEWORK_STATUSES = ('全部完成', '部分完成', '没有写')
-_STUDY_SELECT = '''SELECT sr.*, st.name AS student_name
+ALL_HOMEWORK_STATUSES = HOMEWORK_STATUSES + ('今日布置',)
+PHRASE_KINDS = ('content', 'homework')
+_STUDY_SELECT = '''SELECT sr.*, COALESCE(st.name, st2.name) AS student_name
     FROM study_records sr
-    LEFT JOIN students st ON st.id = sr.student_id '''
+    LEFT JOIN students st ON st.id = sr.student_id
+    LEFT JOIN schedule s ON s.id = sr.schedule_id
+    LEFT JOIN students st2 ON st2.id = s.student_id '''
 
 
 def _week_range(start=None, end=None):
@@ -420,13 +1131,198 @@ def _like_pattern(q):
     return '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
 
 
-# ---------- 课程目录管理 ----------
+# ---------- 课程目录管理：专题 → 二级分组 → 条目 ----------
+# 层级只有两层半：专题（course_topics）是实体，二级分组是 courses.grp 上的文本，
+# 条目是 courses 行。分组不单独建表——它没有自己的属性（没有课时、没有说明），
+# 改名就是批量 UPDATE courses.grp，多一张表只会多一份要同步的状态。
+COURSE_ITEM_SELECT = '''
+    SELECT c.id, c.name, c.content, c.topic_id, c.grp, c.sort_order,
+           t.name AS topic_name
+    FROM courses c LEFT JOIN course_topics t ON t.id = c.topic_id'''
+
+
+def _course_item(row):
+    return {'id': row['id'], 'name': row['name'], 'content': row['content'] or '',
+            'topic_id': row['topic_id'], 'topic_name': row['topic_name'],
+            'grp': row['grp'] or '', 'sort_order': int(row['sort_order'] or 0)}
+
+
+def _topic_node(tid, name, bucket):
+    """把一个专题下的条目切成「二级分组 + 无分组条目」两块。"""
+    groups, order = {}, []
+    for it in bucket:
+        g = it['grp']
+        if not g:
+            groups.setdefault('', []).append(it)
+            continue
+        if g not in order:
+            order.append(g)
+            groups[g] = []
+        groups[g].append(it)
+    return {
+        'id': tid,
+        'name': name,
+        'count': len(bucket),
+        'groups': [{'name': g, 'count': len(groups[g]), 'items': groups[g]} for g in order],
+        'loose': groups.get('', []),
+    }
+
+
+def _topic_exists(conn, tid):
+    if tid is None:
+        return True
+    return conn.execute('SELECT 1 FROM course_topics WHERE id=?', (tid,)).fetchone() is not None
+
+
+def _course_fields(d, row=None):
+    """解析条目字段；返回 (payload, error)。"""
+    def pick(key, default=None):
+        if key in d:
+            return d[key]
+        if row is not None:
+            return row[key]
+        return default
+
+    name = str(pick('name') or '').strip()
+    if not name:
+        return None, '课程名称必填'
+    content = str(pick('content') or '')
+    raw_topic = pick('topic_id')
+    if raw_topic in ('', None):
+        topic_id = None
+    else:
+        try:
+            topic_id = int(raw_topic)
+        except (TypeError, ValueError):
+            return None, 'topic_id 必须是整数'
+        if topic_id <= 0:
+            topic_id = None
+    grp = str(pick('grp') or '').strip() or None
+    return {'name': name, 'content': content, 'topic_id': topic_id, 'grp': grp}, None
+
+
+@app.route('/api/course-catalog')
+def api_course_catalog():
+    """课程目录树：按专题分组，专题内再按二级分组。一次全量返回（当前量级几百条）。"""
+    conn = _conn()
+    try:
+        topics = _list(conn.execute(
+            'SELECT id,name,sort_order FROM course_topics ORDER BY sort_order,id').fetchall())
+        rows = conn.execute(COURSE_ITEM_SELECT + ' ORDER BY c.sort_order, c.id').fetchall()
+        by_topic = {}
+        for r in rows:
+            by_topic.setdefault(r['topic_id'], []).append(_course_item(r))
+        out = []
+        for t in topics:
+            out.append(_topic_node(t['id'], t['name'], by_topic.pop(t['id'], [])))
+        # topic_id 为空、或指向已被删掉的专题 → 统一收进「未分类」，不让条目消失
+        orphan = by_topic.pop(None, [])
+        for tid, bucket in by_topic.items():
+            orphan.extend(bucket)
+        if orphan:
+            out.append(_topic_node(0, '未分类', orphan))
+        return jsonify({'topics': out, 'total': len(rows)})
+    finally:
+        conn.close()
+
+
+@app.route('/api/course-topics', methods=['POST'])
+def api_course_topic_create():
+    d = request.get_json(force=True) or {}
+    name = str(d.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': '专题名称必填'}), 400
+    conn = _conn()
+    try:
+        nxt = conn.execute(
+            'SELECT COALESCE(MAX(sort_order),0)+1 FROM course_topics').fetchone()[0]
+        try:
+            cur = conn.execute('INSERT INTO course_topics(name,sort_order) VALUES(?,?)',
+                               (name, nxt))
+        except sqlite3.IntegrityError:
+            return jsonify({'error': '专题「%s」已存在' % name}), 400
+        conn.commit()
+        return jsonify({'id': cur.lastrowid, 'name': name, 'sort_order': nxt}), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/course-topics/<int:tid>', methods=['PUT'])
+def api_course_topic_update(tid):
+    d = request.get_json(force=True) or {}
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT id,name,sort_order FROM course_topics WHERE id=?',
+                           (tid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '专题不存在'}), 404
+        name = str(d.get('name', row['name']) or '').strip()
+        if not name:
+            return jsonify({'error': '专题名称必填'}), 400
+        try:
+            conn.execute('UPDATE course_topics SET name=? WHERE id=?', (name, tid))
+        except sqlite3.IntegrityError:
+            return jsonify({'error': '专题「%s」已存在' % name}), 400
+        conn.commit()
+        return jsonify({'id': tid, 'name': name, 'sort_order': row['sort_order']})
+    finally:
+        conn.close()
+
+
+@app.route('/api/course-topics/<int:tid>', methods=['DELETE'])
+def api_course_topic_delete(tid):
+    """专题下还有条目就拒删——硬删会让这些课程掉进「未分类」，用户并不想这样。"""
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT name FROM course_topics WHERE id=?', (tid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '专题不存在'}), 404
+        n = conn.execute('SELECT COUNT(*) FROM courses WHERE topic_id=?', (tid,)).fetchone()[0]
+        if n:
+            return jsonify({'error': '专题「%s」下还有 %d 条课程，先删条目或改归属再删专题'
+                                     % (row['name'], n), 'courses': n}), 409
+        conn.execute('DELETE FROM course_topics WHERE id=?', (tid,))
+        conn.commit()
+        return jsonify({'deleted': tid})
+    finally:
+        conn.close()
+
+
+@app.route('/api/course-groups', methods=['PUT'])
+def api_course_group_rename():
+    """二级分组改名：to 传空等于取消分组（条目还在，只是回到专题平铺层）。"""
+    d = request.get_json(force=True) or {}
+    raw_topic = d.get('topic_id')
+    old = str(d.get('from') or '').strip()
+    new = str(d.get('to') or '').strip()
+    if raw_topic in ('', None) or not old:
+        return jsonify({'error': 'topic_id 与 from 必填'}), 400
+    try:
+        tid = int(raw_topic)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'topic_id 必须是整数'}), 400
+    if old == new:
+        return jsonify({'updated': 0})
+    conn = _conn()
+    try:
+        if not _topic_exists(conn, tid):
+            return jsonify({'error': '专题不存在'}), 404
+        cur = conn.execute('UPDATE courses SET grp=? WHERE topic_id=? AND grp=?',
+                           (new or None, tid, old))
+        conn.commit()
+        if cur.rowcount == 0:
+            return jsonify({'error': '专题「%s」下没有「%s」这个分组' % (tid, old)}), 404
+        return jsonify({'updated': cur.rowcount, 'from': old, 'to': new})
+    finally:
+        conn.close()
+
+
 @app.route('/api/courses')
 def api_courses_list():
     conn = _conn()
     try:
         return jsonify(_list(conn.execute(
-            'SELECT id,name,content FROM courses ORDER BY name,id').fetchall()))
+            COURSE_ITEM_SELECT + ' ORDER BY t.sort_order, c.sort_order, c.id').fetchall()))
     finally:
         conn.close()
 
@@ -452,20 +1348,28 @@ def api_courses_search():
 @app.route('/api/courses', methods=['POST'])
 def api_course_create():
     d = request.get_json(force=True) or {}
-    name = str(d.get('name', '')).strip()
-    if not name:
-        return jsonify({'error': '课程名称必填'}), 400
+    payload, err = _course_fields(d)
+    if err:
+        return jsonify({'error': err}), 400
     conn = _conn()
     try:
+        if not _topic_exists(conn, payload['topic_id']):
+            return jsonify({'error': '专题不存在'}), 400
+        nxt = conn.execute(
+            'SELECT COALESCE(MAX(sort_order),0)+10 FROM courses WHERE topic_id IS ?',
+            (payload['topic_id'],)).fetchone()[0] if payload['topic_id'] is not None else \
+            conn.execute('SELECT COALESCE(MAX(sort_order),0)+10 FROM courses '
+                         'WHERE topic_id IS NULL').fetchone()[0]
         try:
-            cur = conn.execute('INSERT INTO courses(name,content) VALUES(?,?)',
-                               (name, str(d.get('content') or '')))
+            cur = conn.execute(
+                'INSERT INTO courses(name,content,topic_id,grp,sort_order) VALUES(?,?,?,?,?)',
+                (payload['name'], payload['content'], payload['topic_id'],
+                 payload['grp'], nxt))
         except sqlite3.IntegrityError:
-            return jsonify({'error': '课程名称已存在'}), 400
+            return jsonify({'error': '课程「%s」已存在' % payload['name']}), 400
         conn.commit()
-        row = conn.execute('SELECT id,name,content FROM courses WHERE id=?',
-                           (cur.lastrowid,)).fetchone()
-        return jsonify(dict(row)), 201
+        row = conn.execute(COURSE_ITEM_SELECT + ' WHERE c.id=?', (cur.lastrowid,)).fetchone()
+        return jsonify(_course_item(row)), 201
     finally:
         conn.close()
 
@@ -475,20 +1379,24 @@ def api_course_update(cid):
     d = request.get_json(force=True) or {}
     conn = _conn()
     try:
-        row = conn.execute('SELECT * FROM courses WHERE id=?', (cid,)).fetchone()
+        row = conn.execute(COURSE_ITEM_SELECT + ' WHERE c.id=?', (cid,)).fetchone()
         if row is None:
             return jsonify({'error': '课程不存在'}), 404
-        name = str(d.get('name', row['name'])).strip()
-        if not name:
-            return jsonify({'error': '课程名称必填'}), 400
-        content = d.get('content', row['content'])
+        payload, err = _course_fields(d, row)
+        if err:
+            return jsonify({'error': err}), 400
+        if not _topic_exists(conn, payload['topic_id']):
+            return jsonify({'error': '专题不存在'}), 400
         try:
-            conn.execute('UPDATE courses SET name=?,content=? WHERE id=?',
-                         (name, content, cid))
+            conn.execute(
+                'UPDATE courses SET name=?,content=?,topic_id=?,grp=? WHERE id=?',
+                (payload['name'], payload['content'], payload['topic_id'],
+                 payload['grp'], cid))
         except sqlite3.IntegrityError:
-            return jsonify({'error': '课程名称已存在'}), 400
+            return jsonify({'error': '课程「%s」已存在' % payload['name']}), 400
         conn.commit()
-        return jsonify({'id': cid, 'name': name, 'content': content})
+        out = conn.execute(COURSE_ITEM_SELECT + ' WHERE c.id=?', (cid,)).fetchone()
+        return jsonify(_course_item(out))
     finally:
         conn.close()
 
@@ -506,6 +1414,60 @@ def api_course_delete(cid):
         conn.close()
 
 
+# ---------- 讲义照片：文件落盘 data/uploads/，库里只存相对路径 ----------
+_ALLOWED_PHOTO_EXT = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')
+_MAX_PHOTO_BYTES = 10 * 1024 * 1024
+
+
+def _photo_view(row):
+    return {
+        'id': row['id'],
+        'record_id': row['record_id'],
+        'path': row['path'],
+        'url': '/uploads/' + os.path.basename(row['path']),
+        'created_at': row['created_at'],
+    }
+
+
+def _remove_uploaded_file(path):
+    """只删 data/uploads/ 内的文件，库里被塞进外部路径时不动。
+
+    Windows 上刚预览过的文件可能短暂被占用，重试几次再放弃。
+    """
+    if not path:
+        return
+    target = os.path.abspath(os.path.join(app.root_path, path))
+    root = os.path.abspath(UPLOAD_DIR)
+    try:
+        if os.path.commonpath([target, root]) != root or not os.path.isfile(target):
+            return
+    except (ValueError, OSError):
+        return
+    for attempt in range(4):
+        try:
+            os.remove(target)
+            return
+        except OSError:
+            if attempt < 3:
+                time.sleep(0.05)
+
+
+def _attach_photos(conn, records):
+    """一次查询把照片挂到记录上，避免逐条查库。"""
+    ids = [r['id'] for r in records if r.get('id') is not None]
+    buckets = {}
+    if ids:
+        marks = ','.join('?' * len(ids))
+        rows = conn.execute(
+            'SELECT * FROM study_photos WHERE record_id IN (%s) '
+            'ORDER BY record_id, sort_order, id' % marks, ids).fetchall()
+        for p in rows:
+            buckets.setdefault(p['record_id'], []).append(_photo_view(p))
+    for r in records:
+        r['photos'] = buckets.get(r.get('id'), [])
+    return records
+
+
 # ---------- 学习记录增删改查 ----------
 def _record_payload(d, row=None):
     """构造学习记录字段；返回 (payload, error)。"""
@@ -517,12 +1479,14 @@ def _record_payload(d, row=None):
     date_s = str(pick('date') or '').strip()
     course_name = str(pick('course_name') or '').strip()
     status = pick('homework_status', '全部完成')
-    if not date_s:
-        return None, '日期必填'
+    try:
+        date_s = _req_date(date_s)
+    except _BadInput as e:
+        return None, str(e)
     if not course_name:
         return None, '课程名称必填'
-    if status not in HOMEWORK_STATUSES:
-        return None, '作业状态只能是 全部完成/部分完成/没有写'
+    if status not in ALL_HOMEWORK_STATUSES:
+        return None, '作业状态只能是 全部完成/部分完成/没有写/今日布置'
     sid = pick('student_id')
     try:
         sid = int(sid) if sid not in (None, '') else None
@@ -567,9 +1531,25 @@ def api_study_records_list():
     sql += ' ORDER BY sr.date, sr.id'
     conn = _conn()
     try:
-        return jsonify(_list(conn.execute(sql, params).fetchall()))
+        rows = _list(conn.execute(sql, params).fetchall())
+        return jsonify(_attach_photos(conn, rows))
     finally:
         conn.close()
+
+
+def _complete_linked_lesson(conn, schedule_id):
+    """写了学习记录即视为这节课已上：把关联排课从「计划」推到「完成」。
+
+    请假/取消是用户的显式表态，不覆盖；无 schedule_id 的记录不牵连任何排课。
+    """
+    if not schedule_id:
+        return None
+    row = conn.execute('SELECT id,status FROM schedule WHERE id=?',
+                       (schedule_id,)).fetchone()
+    if row is None or row['status'] != '计划':
+        return None
+    conn.execute("UPDATE schedule SET status='完成' WHERE id=?", (schedule_id,))
+    return schedule_id
 
 
 @app.route('/api/study-records', methods=['POST'])
@@ -586,10 +1566,14 @@ def api_study_record_create():
             (payload['schedule_id'], payload['date'], payload['student_id'],
              payload['course_name'], payload['content'], payload['homework'],
              payload['homework_status']))
+        completed_lesson = _complete_linked_lesson(conn, payload['schedule_id'])
         conn.commit()
         row = conn.execute(_STUDY_SELECT + ' WHERE sr.id=?',
                            (cur.lastrowid,)).fetchone()
-        return jsonify(dict(row)), 201
+        result = dict(row)
+        result['linked_lesson_completed'] = completed_lesson
+        result = _attach_photos(conn, [result])[0]
+        return jsonify(result), 201
     finally:
         conn.close()
 
@@ -610,9 +1594,13 @@ def api_study_record_update(rid):
                content=?,homework=?,homework_status=? WHERE id=?''',
             (payload['date'], payload['student_id'], payload['course_name'],
              payload['content'], payload['homework'], payload['homework_status'], rid))
+        completed_lesson = _complete_linked_lesson(conn, row['schedule_id'])
         conn.commit()
         updated = conn.execute(_STUDY_SELECT + ' WHERE sr.id=?', (rid,)).fetchone()
-        return jsonify(dict(updated))
+        result = dict(updated)
+        result['linked_lesson_completed'] = completed_lesson
+        result = _attach_photos(conn, [result])[0]
+        return jsonify(result)
     finally:
         conn.close()
 
@@ -621,11 +1609,163 @@ def api_study_record_update(rid):
 def api_study_record_delete(rid):
     conn = _conn()
     try:
+        photos = conn.execute('SELECT path FROM study_photos WHERE record_id=?',
+                              (rid,)).fetchall()
         cur = conn.execute('DELETE FROM study_records WHERE id=?', (rid,))
         if cur.rowcount == 0:
             return jsonify({'error': '学习记录不存在'}), 404
+        conn.execute('DELETE FROM study_photos WHERE record_id=?', (rid,))
         conn.commit()
-        return jsonify({'deleted': rid})
+    finally:
+        conn.close()
+    for p in photos:
+        _remove_uploaded_file(p['path'])
+    return jsonify({'deleted': rid})
+
+
+# ---------- 讲义照片上传 / 预览 / 删除 ----------
+@app.route('/uploads/<filename>')
+def uploaded_photo(filename):
+    return send_from_directory(UPLOAD_DIR, filename)
+
+
+@app.route('/api/study-records/<int:rid>/photos', methods=['POST'])
+def api_study_photo_upload(rid):
+    conn = _conn()
+    try:
+        if conn.execute('SELECT 1 FROM study_records WHERE id=?',
+                        (rid,)).fetchone() is None:
+            return jsonify({'error': '学习记录不存在'}), 404
+    finally:
+        conn.close()
+    f = request.files.get('photo')
+    if f is None or not f.filename:
+        return jsonify({'error': '请选择图片文件'}), 400
+    if os.path.splitext(f.filename)[1].lower() not in _ALLOWED_PHOTO_EXT:
+        return jsonify({'error': '只支持 png/jpg/jpeg/gif/webp/bmp 图片'}), 400
+    data = f.read(_MAX_PHOTO_BYTES + 1)
+    if len(data) > _MAX_PHOTO_BYTES:
+        return jsonify({'error': '单张图片不能超过 10MB'}), 400
+    if not data:
+        return jsonify({'error': '图片内容为空'}), 400
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    name = datetime.now().strftime('%Y%m%d%H%M%S') + '_' + uuid.uuid4().hex[:12] + \
+        os.path.splitext(f.filename)[1].lower()
+    dest = os.path.join(UPLOAD_DIR, name)
+    with open(dest, 'wb') as out:
+        out.write(data)
+    rel = 'data/uploads/' + name
+    conn = _conn()
+    try:
+        nxt = conn.execute(
+            'SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM study_photos '
+            'WHERE record_id=?', (rid,)).fetchone()['n']
+        cur = conn.execute(
+            'INSERT INTO study_photos(record_id,path,sort_order,created_at) '
+            'VALUES(?,?,?,?)',
+            (rid, rel, nxt, datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+        conn.commit()
+        row = conn.execute('SELECT * FROM study_photos WHERE id=?',
+                           (cur.lastrowid,)).fetchone()
+        return jsonify(_photo_view(row)), 201
+    except Exception:
+        _remove_uploaded_file(rel)
+        raise
+    finally:
+        conn.close()
+
+
+@app.route('/api/study-photos/<int:pid>', methods=['DELETE'])
+def api_study_photo_delete(pid):
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT path FROM study_photos WHERE id=?',
+                           (pid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '照片不存在'}), 404
+        conn.execute('DELETE FROM study_photos WHERE id=?', (pid,))
+        conn.commit()
+    finally:
+        conn.close()
+    _remove_uploaded_file(row['path'])
+    return jsonify({'deleted': pid})
+
+
+# ---------- 常用语：与课程名 + 类型绑定 ----------
+@app.route('/api/course-phrases')
+def api_course_phrases_list():
+    course = request.args.get('course_name', '').strip()
+    kind = request.args.get('kind', '')
+    if not course or kind not in PHRASE_KINDS:
+        return jsonify([])
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            'SELECT id,course_name,kind,text,use_count FROM course_phrases '
+            'WHERE course_name=? AND kind=? ORDER BY use_count DESC, id ASC',
+            (course, kind)).fetchall()
+        return jsonify(_list(rows))
+    finally:
+        conn.close()
+
+
+@app.route('/api/course-phrases', methods=['POST'])
+def api_course_phrase_create():
+    d = request.get_json(force=True) or {}
+    course = str(d.get('course_name') or '').strip()
+    kind = str(d.get('kind') or '')
+    text = str(d.get('text') or '').strip()
+    if not course or kind not in PHRASE_KINDS or not text:
+        return jsonify({'error': '课程名、类型和常用语文本均必填'}), 400
+    conn = _conn()
+    try:
+        row = conn.execute(
+            'SELECT id FROM course_phrases WHERE course_name=? AND kind=? AND text=?',
+            (course, kind, text)).fetchone()
+        if row:
+            conn.execute('UPDATE course_phrases SET use_count=use_count+1 WHERE id=?',
+                         (row['id'],))
+            pid, created = row['id'], False
+        else:
+            cur = conn.execute(
+                'INSERT INTO course_phrases(course_name,kind,text,use_count) '
+                'VALUES(?,?,?,0)', (course, kind, text))
+            pid, created = cur.lastrowid, True
+        conn.commit()
+        out = conn.execute(
+            'SELECT id,course_name,kind,text,use_count FROM course_phrases WHERE id=?',
+            (pid,)).fetchone()
+        return jsonify(dict(out)), 201 if created else 200
+    finally:
+        conn.close()
+
+
+@app.route('/api/course-phrases/<int:pid>', methods=['DELETE'])
+def api_course_phrase_delete(pid):
+    conn = _conn()
+    try:
+        cur = conn.execute('DELETE FROM course_phrases WHERE id=?', (pid,))
+        if cur.rowcount == 0:
+            return jsonify({'error': '常用语不存在'}), 404
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({'deleted': pid})
+
+
+@app.route('/api/course-phrases/<int:pid>/use', methods=['POST'])
+def api_course_phrase_use(pid):
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            'UPDATE course_phrases SET use_count=use_count+1 WHERE id=?', (pid,))
+        if cur.rowcount == 0:
+            return jsonify({'error': '常用语不存在'}), 404
+        conn.commit()
+        row = conn.execute(
+            'SELECT id,course_name,kind,text,use_count FROM course_phrases WHERE id=?',
+            (pid,)).fetchone()
+        return jsonify(dict(row))
     finally:
         conn.close()
 
@@ -760,7 +1900,8 @@ def api_study_export_image():
     status_colors = {
         '全部完成': ((220, 252, 231), (22, 101, 52)),
         '部分完成': ((254, 243, 199), (146, 64, 14)),
-        '没有写': ((229, 231, 235), (75, 85, 99)),
+        '没有写': ((254, 226, 226), (185, 28, 28)),
+        '今日布置': ((219, 234, 254), (30, 64, 175)),
     }
     if not cards:
         _round_rect(draw, [pad, y, W - pad, y + 120], 14,
@@ -966,52 +2107,57 @@ def api_self_recruit_rate_set():
         conn.close()
 
 
+def _self_recruit_overview(conn):
+    """自招学生总览数据（路由与首页共用）：销课实时由 schedule 计算。"""
+    rate = _self_recruit_rate(conn)
+    threshold = _low_remaining_threshold(conn)
+    rows = conn.execute('''
+        SELECT st.id, st.name, st.remark,
+               COALESCE(SUM(e.total_count),0) AS total_enrolled,
+               (SELECT COUNT(*) FROM schedule s
+                 WHERE s.student_id=st.id AND s.status='完成') AS completed_count
+        FROM students st
+        LEFT JOIN enrollments e ON e.student_id=st.id
+        WHERE st.type=?
+        GROUP BY st.id ORDER BY st.id''', (SELF_RECRUIT_TYPE,)).fetchall()
+    enr_rows = conn.execute(
+        'SELECT id,student_id,total_count,enrolled_at FROM enrollments ORDER BY id').fetchall()
+    enr_by_student = {}
+    for r in enr_rows:
+        enr_by_student.setdefault(r['student_id'], []).append(dict(r))
+    items = []
+    totals = {'students': 0, 'enrolled': 0, 'completed': 0,
+              'remaining': 0, 'pending_fee': 0.0}
+    for r in rows:
+        total = int(r['total_enrolled'])
+        completed = int(r['completed_count'])
+        remaining = total - completed
+        fee = round(max(remaining, 0) * rate, 2)
+        level = ('danger' if remaining <= 0 else
+                 'warn' if remaining <= threshold else 'ok')
+        items.append({
+            'id': r['id'], 'name': r['name'], 'remark': r['remark'] or '',
+            'total_enrolled': total, 'completed_count': completed,
+            'remaining': remaining, 'pending_fee': fee,
+            'warning_level': level, 'need_renew': level != 'ok',
+            'enrollments': enr_by_student.get(r['id'], []),
+        })
+        totals['students'] += 1
+        totals['enrolled'] += total
+        totals['completed'] += completed
+        totals['remaining'] += remaining
+        totals['pending_fee'] = round(totals['pending_fee'] + fee, 2)
+    return {'rate': rate, 'warning_threshold': threshold,
+            'totals': totals, 'items': items}
+
+
 @app.route('/api/self-recruit/students')
 @app.route('/api/self-recruit/summary')
 def api_self_recruit_students():
     """自招学生总览：报课/完成/剩余/待销课费/预警，销课实时由 schedule 计算。"""
     conn = _conn()
     try:
-        rate = _self_recruit_rate(conn)
-        threshold = _low_remaining_threshold(conn)
-        rows = conn.execute('''
-            SELECT st.id, st.name, st.remark,
-                   COALESCE(SUM(e.total_count),0) AS total_enrolled,
-                   (SELECT COUNT(*) FROM schedule s
-                     WHERE s.student_id=st.id AND s.status='完成') AS completed_count
-            FROM students st
-            LEFT JOIN enrollments e ON e.student_id=st.id
-            WHERE st.type=?
-            GROUP BY st.id ORDER BY st.id''', (SELF_RECRUIT_TYPE,)).fetchall()
-        enr_rows = conn.execute(
-            'SELECT id,student_id,total_count,enrolled_at FROM enrollments ORDER BY id').fetchall()
-        enr_by_student = {}
-        for r in enr_rows:
-            enr_by_student.setdefault(r['student_id'], []).append(dict(r))
-        items = []
-        totals = {'students': 0, 'enrolled': 0, 'completed': 0,
-                  'remaining': 0, 'pending_fee': 0.0}
-        for r in rows:
-            total = int(r['total_enrolled'])
-            completed = int(r['completed_count'])
-            remaining = total - completed
-            fee = round(max(remaining, 0) * rate, 2)
-            level = ('danger' if remaining <= 0 else
-                     'warn' if remaining <= threshold else 'ok')
-            items.append({
-                'id': r['id'], 'name': r['name'], 'remark': r['remark'] or '',
-                'total_enrolled': total, 'completed_count': completed,
-                'remaining': remaining, 'pending_fee': fee,
-                'warning_level': level, 'need_renew': level != 'ok',
-                'enrollments': enr_by_student.get(r['id'], []),
-            })
-            totals['students'] += 1
-            totals['enrolled'] += total
-            totals['completed'] += completed
-            totals['remaining'] += remaining
-            totals['pending_fee'] = round(totals['pending_fee'] + fee, 2)
-        return jsonify({'rate': rate, 'warning_threshold': threshold,
-                        'totals': totals, 'items': items})
+        return jsonify(_self_recruit_overview(conn))
     finally:
         conn.close()
 
@@ -1213,6 +2359,67 @@ def _selfcheck_sentinel():
 
 
 # ==================== 数据安全：备份与结构化导出 ====================
+_BACKUP_FILE_RE = re.compile(r'^[^\\/:*?"<>|]+\.db$')   # 纯文件名，不含路径分隔符
+_RESTORE_SNAPSHOT_KEEP = 5                              # 「恢复前快照」最多留几份
+
+
+def _backup_kind(filename):
+    """按文件名标注备份来源，前端列表里一眼能分清自动/手工/恢复前快照。"""
+    if _AUTO_BACKUP_NAME.match(filename[:-3]):
+        return '自动备份'
+    if filename.startswith('pre-restore-'):
+        return '恢复前快照'
+    if filename.startswith('teaching_'):
+        return '手动备份'
+    return '手工快照'
+
+
+def _backup_info(path):
+    try:
+        rows = sum(_table_counts(path).values())
+        ok = True
+    except sqlite3.Error:
+        rows, ok = None, False
+    return {'name': os.path.basename(path),
+            'kind': _backup_kind(os.path.basename(path)),
+            'size': os.path.getsize(path),
+            'mtime': datetime.fromtimestamp(os.path.getmtime(path))
+                              .strftime('%Y-%m-%d %H:%M:%S'),
+            'rows': rows, 'ok': ok}
+
+
+def _backup_entries():
+    """列出 data/backups/ 下全部 .db 与 data/ 下的 teaching_*.db，按时间倒序。"""
+    items = []
+    auto_dir = os.path.join(DATA_DIR, 'backups')
+    if os.path.isdir(auto_dir):
+        for fn in os.listdir(auto_dir):
+            path = os.path.join(auto_dir, fn)
+            if fn.endswith('.db') and os.path.isfile(path):
+                items.append(_backup_info(path))
+    for fn in os.listdir(DATA_DIR):
+        path = os.path.join(DATA_DIR, fn)
+        if fn.startswith('teaching_') and fn.endswith('.db') and os.path.isfile(path):
+            items.append(_backup_info(path))
+    items.sort(key=lambda x: x['mtime'], reverse=True)
+    return items
+
+
+def _prune_restore_snapshots(keep=_RESTORE_SNAPSHOT_KEEP):
+    """只保留最近 N 份「恢复前快照」，其余删除；不影响其它备份。"""
+    folder = os.path.join(DATA_DIR, 'backups')
+    if not os.path.isdir(folder):
+        return
+    names = sorted((fn for fn in os.listdir(folder)
+                    if fn.startswith('pre-restore-') and fn.endswith('.db')),
+                   reverse=True)
+    for fn in names[keep:]:
+        try:
+            os.remove(os.path.join(folder, fn))
+        except OSError:
+            pass
+
+
 @app.route('/api/backup', methods=['POST'])
 def api_backup():
     """一键备份 teaching.db：在 data/ 下生成带时间戳副本，不覆盖原库。"""
@@ -1228,6 +2435,57 @@ def api_backup():
     return jsonify({'backup': os.path.basename(backup_path),
                     'path': backup_path,
                     'size': os.path.getsize(backup_path)}), 201
+
+
+@app.route('/api/backups')
+def api_backups_list():
+    """备份列表：能看见、才能选着恢复；每项带核心表行数，空库一眼认出来。"""
+    return jsonify({'backups': _backup_entries(),
+                    'dir': os.path.join(DATA_DIR, 'backups'),
+                    'retention_days': 14})
+
+
+@app.route('/api/backups/<name>/restore', methods=['POST'])
+def api_backup_restore(name):
+    """用某份备份覆盖当前库。
+
+    两道保险：恢复前先把当前库另存为 pre-restore-<时间>.db；覆盖走
+    「先写 .tmp 再 os.replace」的原子替换，替换失败时原库保持完好。
+    备份本身先试读一次核心表，读不出来（损坏/不是 sqlite）直接拒绝。
+    """
+    if not _BACKUP_FILE_RE.match(name) or '..' in name:
+        return jsonify({'error': '备份文件名不合法'}), 400
+    target = None
+    for folder in (os.path.join(DATA_DIR, 'backups'), DATA_DIR):
+        candidate = os.path.join(folder, name)
+        if os.path.isfile(candidate):
+            target = candidate
+            break
+    if target is None:
+        return jsonify({'error': '备份不存在：' + name}), 404
+    try:
+        rows = sum(_table_counts(target).values())
+    except sqlite3.Error as e:
+        return jsonify({'error': '备份文件无法读取，已拒绝恢复：%s' % e}), 400
+
+    stamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
+    safety = os.path.join(DATA_DIR, 'backups', 'pre-restore-%s.db' % stamp)
+    tmp = DB_PATH + '.restore.tmp'
+    try:
+        if os.path.isfile(DB_PATH):
+            shutil.copy2(DB_PATH, safety)
+        shutil.copy2(target, tmp)
+        os.replace(tmp, DB_PATH)
+    except OSError as e:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        return jsonify({'error': '恢复失败（原库未改动）：%s' % e}), 500
+    _prune_restore_snapshots()
+    return jsonify({'restored': name, 'rows': rows,
+                    'safety_copy': os.path.basename(safety) if os.path.isfile(safety) else None})
 
 
 def _study_rows_for_range(start, end, student_id):
@@ -1247,6 +2505,24 @@ def _study_rows_for_range(start, end, student_id):
         conn.close()
 
 
+_CSV_INJECTION_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+
+
+def _csv_safe(value):
+    """CSV 公式注入防护：Excel 会把 = + - @ 开头的单元格当公式执行。
+
+    课程名/作业内容都是自由文本，录入 ``=HYPERLINK("http://x")`` 后导出的 CSV
+    用 Excel 打开就会执行。前置一个单引号即可让 Excel 当纯文本，Readme 里
+    不需要额外说明。数字与空值原样输出。
+    """
+    if value is None:
+        return ''
+    text = str(value)
+    if text.startswith(_CSV_INJECTION_PREFIXES):
+        return "'" + text
+    return text
+
+
 @app.route('/api/study-records/export.csv')
 def api_study_export_csv():
     start, end = _week_range(request.args.get('start'), request.args.get('end'))
@@ -1256,27 +2532,123 @@ def api_study_export_csv():
     writer.writerow(['id', 'date', 'student', 'course_name', 'content',
                      'homework', 'homework_status', 'schedule_id'])
     for r in rows:
-        writer.writerow([r.get('id'), r.get('date'), r.get('student_name') or '',
-                         r.get('course_name') or '', r.get('content') or '',
-                         r.get('homework') or '', r.get('homework_status') or '',
+        writer.writerow([r.get('id'), r.get('date'), _csv_safe(r.get('student_name')),
+                         _csv_safe(r.get('course_name')), _csv_safe(r.get('content')),
+                         _csv_safe(r.get('homework')), _csv_safe(r.get('homework_status')),
                          r.get('schedule_id') if r.get('schedule_id') is not None else ''])
     data = ('\ufeff' + buf.getvalue()).encode('utf-8')
     return send_file(BytesIO(data), mimetype='text/csv; charset=utf-8', as_attachment=True,
                      download_name='学习记录_%s_%s.csv' % (start, end))
 
 
-@app.route('/api/study-records/export.json')
-def api_study_export_json():
+# ---------- 周报 HTML：写给家长看的独立文件，中文 utf-8 不依赖任何外部资源 ----------
+_WEEK_HTML_CSS = """
+:root { --bg:#f5f7fb; --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,
+  "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; font-size:14px; line-height:1.6; }
+header { background:linear-gradient(100deg,#ffffff,#eef3ff); border-bottom:1px solid var(--line);
+  padding:26px 28px 20px; }
+header h1 { margin:0 0 8px; font-size:24px; }
+header .range { margin:2px 0; color:var(--muted); font-size:14px; }
+main { max-width:860px; margin:0 auto; padding:22px 18px 40px; }
+.card { background:#fff; border:1px solid var(--line); border-radius:14px;
+  box-shadow:0 6px 18px rgba(31,41,55,.08); padding:18px 20px; margin-bottom:14px; }
+.card .head { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.card .seq { color:var(--muted); font-size:13px; font-weight:600; }
+.card h3 { margin:0; font-size:17px; flex:1 1 auto; }
+.card .meta { margin:6px 0 14px; color:var(--muted); font-size:13px; }
+.badge { font-size:12px; padding:3px 10px; border-radius:999px; font-weight:600; white-space:nowrap; }
+.done { background:#dcfce7; color:#166534; }
+.partial { background:#fef3c7; color:#92400e; }
+.none { background:#fee2e2; color:#b91c1c; }
+.today { background:#dbeafe; color:#1e40af; }
+.block { margin-top:12px; }
+.block .label { display:block; color:var(--accent); font-weight:600; font-size:13px; margin-bottom:4px; }
+.block .text { white-space:normal; word-break:break-word; }
+.empty { color:var(--muted); text-align:center; padding:40px 0; }
+footer { text-align:center; color:var(--muted); font-size:12px; padding:0 18px 30px; }
+"""
+
+
+def _render_week_html(start, end, student_name, rows):
+    e = html_lib.escape
+    cards = []
+    for idx, r in enumerate(rows, 1):
+        status = r.get('homework_status') or ''
+        cls = {'全部完成': 'done', '部分完成': 'partial',
+               '没有写': 'none', '今日布置': 'today'}.get(status, 'none')
+        content = e(r.get('content') or '（无）').replace('\n', '<br>')
+        homework = e(r.get('homework') or '（无）').replace('\n', '<br>')
+        cards.append(
+            '<article class="card"><div class="head">'
+            '<span class="seq">%02d</span><h3>%s</h3>'
+            '<span class="badge %s">%s</span></div>'
+            '<p class="meta">%s · 学生：%s</p>'
+            '<div class="block"><span class="label">课程内容</span>'
+            '<div class="text">%s</div></div>'
+            '<div class="block"><span class="label">作业内容</span>'
+            '<div class="text">%s</div></div></article>'
+            % (idx, e(r.get('course_name') or '（未命名课程）'), cls, e(status),
+               e(r.get('date') or ''), e(r.get('student_name') or '—'),
+               content, homework))
+    body = ''.join(cards) or '<div class="empty">本周暂无学习记录。</div>'
+    return ('<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            '<title>学习记录 ' + e(start) + ' ~ ' + e(end) + '</title>\n'
+            '<style>' + _WEEK_HTML_CSS + '</style>\n</head>\n<body>\n'
+            '<header><h1>学习记录周报</h1>'
+            '<p class="range">日期范围：' + e(start) + ' ~ ' + e(end) + '</p>'
+            '<p class="range">学生：' + e(student_name) + '</p></header>\n'
+            '<main>' + body + '</main>\n'
+            '<footer>教学管理工作台 · 生成于 '
+            + datetime.now().strftime('%Y-%m-%d %H:%M') + '</footer>\n'
+            '</body>\n</html>\n')
+
+
+@app.route('/api/study-records/export.html')
+def api_study_export_html():
     start, end = _week_range(request.args.get('start'), request.args.get('end'))
     rows = _study_rows_for_range(start, end, request.args.get('student_id'))
-    payload = {'start': start, 'end': end, 'count': len(rows), 'records': rows}
-    data = json.dumps(payload, ensure_ascii=False, indent=2).encode('utf-8')
-    return send_file(BytesIO(data), mimetype='application/json; charset=utf-8',
-                     as_attachment=True,
-                     download_name='学习记录_%s_%s.json' % (start, end))
+    student_name = ''
+    if request.args.get('student_id'):
+        try:
+            c2 = _conn()
+            try:
+                r = c2.execute('SELECT name FROM students WHERE id=?',
+                               (int(request.args['student_id']),)).fetchone()
+                if r:
+                    student_name = r['name']
+            finally:
+                c2.close()
+        except (TypeError, ValueError):
+            pass
+    if not student_name:
+        names = []
+        for r in rows:
+            n = r.get('student_name') or ''
+            if n and n not in names:
+                names.append(n)
+        student_name = '、'.join(names) if names else '全部学生'
+
+    suffix = ''
+    if student_name and student_name != '全部学生':
+        suffix = '_' + re.sub(r'[\\/:*?"<>|\s]+', '_', student_name)[:40]
+    fname = '学习记录_%s_%s%s.html' % (start, end, suffix)
+    os.makedirs(EXPORT_DIR, exist_ok=True)
+    with open(os.path.join(EXPORT_DIR, fname), 'w', encoding='utf-8',
+              newline='\n') as f:
+        f.write(_render_week_html(start, end, student_name, rows))
+    return jsonify({'ok': True, 'filename': fname, 'count': len(rows),
+                    'start': start, 'end': end,
+                    'url': '/exports/' + urllib.parse.quote(fname)})
+
+
+@app.route('/exports/<filename>')
+def exported_html(filename):
+    return send_from_directory(EXPORT_DIR, filename)
 
 
 if __name__ == '__main__':
     _selfcheck_sentinel()
     app.run(host='127.0.0.1', port=5010, debug=False)
-# 交付链重放验证 v3
