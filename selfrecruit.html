@@ -55,6 +55,27 @@
   .form-grid label input, .form-grid label select { width: 100%; color: var(--ink); }
   .form-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
 
+  /* ---------- 表单分组：常显必填 + 原生折叠选填 ---------- */
+  .form-grid > details.form-fold { grid-column: 1 / -1; }
+  .form-fold > summary {
+    list-style: none; cursor: pointer;
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 0; color: var(--muted); font-size: 12px;
+  }
+  .form-fold > summary::-webkit-details-marker { display: none; }
+  .form-fold > summary::before {
+    content: ""; flex: 0 0 auto;
+    width: 0; height: 0;
+    border-left: 5px solid var(--muted);
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    transition: transform .15s;
+  }
+  .form-fold[open] > summary::before { transform: rotate(90deg); }
+  .form-fold .form-grid { padding-top: 10px; }
+  .filled-note { color: var(--accent); font-weight: 600; }
+  .filled-note[hidden] { display: none; }
+
   /* ---------- tab 切换 ---------- */
   .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
   .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 16px; }
@@ -112,13 +133,18 @@
       <label>性别<select id="stu-gender"><option value="">请选择</option><option value="男">男</option><option value="女">女</option></select></label>
       <label>自招课时费 *（元/次）<input id="stu-rate" type="number" min="0" step="0.01" placeholder="如 800" required></label>
       <label>报课次数 *（初始课次）<input id="stu-count" type="number" min="1" step="1" placeholder="如 10" required></label>
-      <label>学校<input id="stu-school" placeholder="学校（可选）"></label>
-      <label>届<input id="stu-enroll-year" placeholder="如 2024届"></label>
-      <label>年级<input id="stu-grade" placeholder="如 高一"></label>
-      <label>班型<select id="stu-class-type"><option value="">请选择</option><option value="1v1">1v1</option><option value="1v2">1v2</option><option value="1v3">1v3</option><option value="1v多">1v多</option></select></label>
-      <label>好友状态<input id="stu-friend" placeholder="好友状态（可选）"></label>
-      <label>来源<select id="stu-source"><option value="">请选择</option><option value="转介绍">转介绍</option><option value="小红书">小红书</option><option value="抖音">抖音</option><option value="公众号">公众号</option><option value="广告">广告</option></select></label>
-      <label>备注<input id="stu-remark" placeholder="备注（可选）"></label>
+      <details class="form-fold" id="stu-optional">
+        <summary>选填档案（学校/年级/来源等 7 项）<span class="filled-note" id="stu-filled-note" hidden></span></summary>
+        <div class="form-grid">
+          <label>学校<input id="stu-school" placeholder="学校（可选）"></label>
+          <label>届<input id="stu-enroll-year" placeholder="如 2024届"></label>
+          <label>年级<input id="stu-grade" placeholder="如 高一"></label>
+          <label>班型<select id="stu-class-type"><option value="">请选择</option><option value="1v1">1v1</option><option value="1v2">1v2</option><option value="1v3">1v3</option><option value="1v多">1v多</option></select></label>
+          <label>好友状态<input id="stu-friend" placeholder="好友状态（可选）"></label>
+          <label>来源<select id="stu-source"><option value="">请选择</option><option value="转介绍">转介绍</option><option value="小红书">小红书</option><option value="抖音">抖音</option><option value="公众号">公众号</option><option value="广告">广告</option></select></label>
+          <label>备注<input id="stu-remark" placeholder="备注（可选）"></label>
+        </div>
+      </details>
       <div class="form-actions"><button type="submit" class="primary">添加自招学生</button><span class="hint" style="margin:0">* 为必填</span></div>
     </form>
   </section>
@@ -158,5 +184,26 @@
   </section>
 </main>
 <script src="/selfrecruit.js"></script>
+<script>
+/* 选填组摘要计数：折叠本身纯原生 details，这里只维护「已填 N 项」文案，不参与任何提交逻辑。 */
+(function () {
+  var fold = document.getElementById('stu-optional');
+  var note = document.getElementById('stu-filled-note');
+  var form = document.getElementById('student-form');
+  if (!fold || !note || !form) return;
+  var fields = Array.prototype.slice.call(fold.querySelectorAll('input, select, textarea'));
+  function update() {
+    var n = fields.filter(function (f) { return String(f.value).trim() !== ''; }).length;
+    if (n > 0) { note.textContent = ' · 已填 ' + n + ' 项'; note.hidden = false; }
+    else { note.hidden = true; }
+  }
+  fields.forEach(function (f) {
+    f.addEventListener('input', update);
+    f.addEventListener('change', update);
+  });
+  form.addEventListener('reset', function () { window.setTimeout(update, 0); });
+  update();
+})();
+</script>
 </body>
 </html>

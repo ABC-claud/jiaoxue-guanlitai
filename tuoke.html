@@ -45,6 +45,25 @@
   .form-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
   .inline-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 
+  /* ---------- 排课表单分组：常显必填 + 原生折叠时间与课时 ---------- */
+  .field-grid > details.form-fold { grid-column: 1 / -1; }
+  .form-fold > summary {
+    list-style: none; cursor: pointer;
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 0; color: var(--muted); font-size: 12px;
+  }
+  .form-fold > summary::-webkit-details-marker { display: none; }
+  .form-fold > summary::before {
+    content: ""; flex: 0 0 auto;
+    width: 0; height: 0;
+    border-left: 5px solid var(--muted);
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    transition: transform .15s;
+  }
+  .form-fold[open] > summary::before { transform: rotate(90deg); }
+  .form-fold .field-grid { padding-top: 10px; }
+
   /* ---------- 学生搜索选择器 ---------- */
   .picker { border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: #f9fafb; }
   .picker-chosen { color: var(--accent); font-size: 12px; font-weight: 600; margin: 6px 0; }
@@ -150,13 +169,18 @@
         <label>拓科记录 *<select id="sch-enrollment" required></select></label>
         <label>代课老师 *<select id="sch-teacher" required></select></label>
         <label>日期 *<input id="sch-date" type="date" required></label>
-        <label>开始时间<input id="sch-start" type="time"></label>
-        <label>结束时间<input id="sch-end" type="time"></label>
-        <label>课时<input id="sch-hours" type="number" min="0" step="0.25" placeholder="填起止时段则按时段推导"></label>
         <label>状态<select id="sch-status">
           <option value="完成">完成</option><option value="请假">请假</option><option value="取消">取消</option>
         </select></label>
-        <label>备注<input id="sch-note" placeholder="可选"></label>
+        <details class="form-fold" id="sch-time-fold">
+          <summary>时间与课时（填起止时段可自动推导课时）</summary>
+          <div class="field-grid">
+            <label>开始时间<input id="sch-start" type="time"></label>
+            <label>结束时间<input id="sch-end" type="time"></label>
+            <label>课时<input id="sch-hours" type="number" min="0" step="0.25" placeholder="填起止时段则按时段推导"></label>
+            <label>备注<input id="sch-note" placeholder="可选"></label>
+          </div>
+        </details>
         <div class="form-actions">
           <button type="submit" class="primary">保存排课</button>
           <span class="hint" style="margin:0">只有「完成」计入利润，请假/取消不计</span>
