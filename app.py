@@ -3498,13 +3498,19 @@ def _analytics_tuoke(conn, start, end):
             'profit': round(float(row['profit'] or 0), 2)}
 
 
-def _analytics_distribution(conn, column):
-    """students 表某列的分布；空值（含纯空格）归「未填写」。"""
+def _analytics_distribution(conn, column, where=''):
+    """students 表某列的分布；空值（含纯空格）归「未填写」。
+
+    where 只接受本模块内部的固定条件字符串（如 type='自招'），不接受请求参数。
+    """
     # 别名不能叫 name：否则 GROUP BY 会优先绑定 students.name（学生姓名），
     # 变成按学生逐行分组，来源/年级分布被拆成一人一组。
-    rows = conn.execute(
-        "SELECT COALESCE(NULLIF(TRIM(%s),''),'未填写') AS dist_name, COUNT(*) AS n "
-        'FROM students GROUP BY dist_name ORDER BY n DESC, dist_name' % column).fetchall()
+    sql = ("SELECT COALESCE(NULLIF(TRIM(%s),''),'未填写') AS dist_name, COUNT(*) AS n "
+           'FROM students') % column
+    if where:
+        sql += ' WHERE ' + where
+    sql += ' GROUP BY dist_name ORDER BY n DESC, dist_name'
+    rows = conn.execute(sql).fetchall()
     total = sum(int(r['n']) for r in rows)
     return {'total': total, 'items': [
         {'name': r['dist_name'], 'count': int(r['n']),
@@ -3547,7 +3553,8 @@ def api_analytics():
         yoy = _analytics_totals(conn, y_start, y_end)
         mom = _analytics_totals(conn, m_start, m_end) if window == 'month' else None
         tuoke = _analytics_tuoke(conn, start, end)
-        sources = _analytics_distribution(conn, 'source')
+        # 来源只对自招学生成立：机构代课的学生不填来源，若并入统计会整页 100%「未填写」。
+        sources = _analytics_distribution(conn, 'source', "type='自招'")
         grades = _analytics_distribution(conn, 'grade')
         # 近 12 个月趋势：月窗口以所选月为末月，年窗口以所选年 12 月为末月
         ty, tm = (year, month) if window == 'month' else (year, 12)

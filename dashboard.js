@@ -125,19 +125,29 @@ function renderTuoke(data) {
     escapeHtml(data.rules.tuoke) + '。该利润不计入上方收入与课时。</p>';
 }
 
-function renderDist(boxId, noteId, dist, fieldName) {
-  document.getElementById(noteId).textContent = '学生总数 ' + dist.total + ' 人';
+function renderDist(boxId, noteId, dist, fieldName, kind) {
+  // 来源是自招学生专属字段：代课学生本就没有来源，不能算进分母。
+  const isSource = kind === 'source';
+  document.getElementById(noteId).textContent = isSource
+    ? '自招学生 ' + dist.total + ' 人 · 代课学生不计入'
+    : '学生总数 ' + dist.total + ' 人';
   const box = document.getElementById(boxId);
   if (!dist.items.length) {
-    box.innerHTML = '<div class="empty">暂无学生数据。</div>';
+    box.innerHTML = isSource
+      ? '<div class="empty dist-empty">还没有自招学生，来源只在自招学生里统计。' +
+        '<a href="/selfrecruit.html">前往自招销课</a></div>'
+      : '<div class="empty">暂无学生数据。</div>';
     return;
   }
   // 后端把空值（含纯空格）归为「未填写」；只有这一项时说明没人填过，画空条会误导。
   const only = dist.items.length === 1 ? dist.items[0] : null;
   if (only && (only.name === '未填写' || only.name === '未知')) {
-    box.innerHTML = '<div class="empty dist-empty">还没有学生填过' + escapeHtml(fieldName) +
-      '，去「学员档案」补填后这里会自动生成分布。' +
-      '<a href="/student.html">前往学员档案</a></div>';
+    box.innerHTML = isSource
+      ? '<div class="empty dist-empty">自招学生都还没填来源，新建自招学生时补上后这里会自动生成分布。' +
+        '<a href="/selfrecruit.html">前往自招销课</a></div>'
+      : '<div class="empty dist-empty">还没有学生填过' + escapeHtml(fieldName) +
+        '，去「学员档案」补填后这里会自动生成分布。' +
+        '<a href="/student.html">前往学员档案</a></div>';
     return;
   }
   let html = '';
@@ -230,7 +240,7 @@ function renderAll(data) {
   renderHours(data);
   renderHourly(data);
   renderTuoke(data);
-  renderDist('source-box', 'source-note', data.sources, '来源');
+  renderDist('source-box', 'source-note', data.sources, '来源', 'source');
   renderDist('grade-box', 'grade-note', data.grades, '年级');
   renderInstitutions(data);
   renderTrend(data.trend);
