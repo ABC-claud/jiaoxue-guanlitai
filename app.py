@@ -1178,6 +1178,10 @@ _STUDY_SELECT = '''SELECT sr.*, COALESCE(st.name, st2.name) AS student_name
     LEFT JOIN schedule s ON s.id = sr.schedule_id
     LEFT JOIN students st2 ON st2.id = s.student_id '''
 
+# 学习记录自带的机构快照：机构 id=0 是自招课哨兵（与 schedule 表同一约定），
+# 名称在保存当时抄一份进记录，机构之后改名/删除都不改历史记录。
+SELF_RECRUIT_INST_NAME = '自招（不挂机构）'
+
 
 def _week_range(start=None, end=None):
     """未指定区间时取本周一~周日。"""
@@ -1613,6 +1617,38 @@ def _complete_linked_lesson(conn, schedule_id):
     return schedule_id
 
 
+def _resolve_record_institution(conn, schedule_id, student_id):
+    """算出这条学习记录该落哪个机构，返回 (institution_id, institution_name)。
+
+    优先级：
+    1. 带 schedule_id → 以那节课的机构为准（自招课 institution_id=0）。
+    2. 否则按学生推断：自招学生 → 0；代课学生 → 学生当前归属机构。
+    3. 都没有可靠线索 → (None, None)，不按「同日同学生」猜。
+
+    institution_name 是保存当时的快照：机构之后改名或删除，已存记录不跟着变。
+    """
+    if schedule_id:
+        row = conn.execute(
+            'SELECT s.institution_id AS iid, i.name AS iname FROM schedule s '
+            'LEFT JOIN institutions i ON i.id = s.institution_id WHERE s.id=?',
+            (schedule_id,)).fetchone()
+        if row is not None and row['iid'] is not None:
+            if row['iid'] == SELF_RECRUIT_INSTITUTION_ID:
+                return SELF_RECRUIT_INSTITUTION_ID, SELF_RECRUIT_INST_NAME
+            return row['iid'], row['iname']
+    if student_id:
+        row = conn.execute(
+            'SELECT st.type AS stype, st.institution_id AS iid, i.name AS iname '
+            'FROM students st LEFT JOIN institutions i ON i.id = st.institution_id '
+            'WHERE st.id=?', (student_id,)).fetchone()
+        if row is not None:
+            if row['stype'] == SELF_RECRUIT_TYPE:
+                return SELF_RECRUIT_INSTITUTION_ID, SELF_RECRUIT_INST_NAME
+            if row['iid'] is not None:
+                return row['iid'], row['iname']
+    return None, None
+
+
 @app.route('/api/study-records', methods=['POST'])
 def api_study_record_create():
     d = request.get_json(force=True) or {}
@@ -1621,12 +1657,15 @@ def api_study_record_create():
         return jsonify({'error': err}), 400
     conn = _conn()
     try:
+        institution_id, institution_name = _resolve_record_institution(
+            conn, payload['schedule_id'], payload['student_id'])
         cur = conn.execute(
             '''INSERT INTO study_records(schedule_id,date,student_id,course_name,
-               content,homework,homework_status) VALUES(?,?,?,?,?,?,?)''',
+               content,homework,homework_status,institution_id,institution_name)
+               VALUES(?,?,?,?,?,?,?,?,?)''',
             (payload['schedule_id'], payload['date'], payload['student_id'],
              payload['course_name'], payload['content'], payload['homework'],
-             payload['homework_status']))
+             payload['homework_status'], institution_id, institution_name))
         completed_lesson = _complete_linked_lesson(conn, payload['schedule_id'])
         conn.commit()
         row = conn.execute(_STUDY_SELECT + ' WHERE sr.id=?',
@@ -1650,12 +1689,17 @@ def api_study_record_update(rid):
         payload, err = _record_payload(d, row)
         if err:
             return jsonify({'error': err}), 400
+        # 换了排课、换了学生都要重算机构快照；请求里没带 schedule_id 时沿用原值。
+        institution_id, institution_name = _resolve_record_institution(
+            conn, payload['schedule_id'], payload['student_id'])
         conn.execute(
-            '''UPDATE study_records SET date=?,student_id=?,course_name=?,
-               content=?,homework=?,homework_status=? WHERE id=?''',
-            (payload['date'], payload['student_id'], payload['course_name'],
-             payload['content'], payload['homework'], payload['homework_status'], rid))
-        completed_lesson = _complete_linked_lesson(conn, row['schedule_id'])
+            '''UPDATE study_records SET schedule_id=?,date=?,student_id=?,course_name=?,
+               content=?,homework=?,homework_status=?,institution_id=?,institution_name=?
+               WHERE id=?''',
+            (payload['schedule_id'], payload['date'], payload['student_id'],
+             payload['course_name'], payload['content'], payload['homework'],
+             payload['homework_status'], institution_id, institution_name, rid))
+        completed_lesson = _complete_linked_lesson(conn, payload['schedule_id'])
         conn.commit()
         updated = conn.execute(_STUDY_SELECT + ' WHERE sr.id=?', (rid,)).fetchone()
         result = dict(updated)
@@ -1940,7 +1984,7 @@ def api_study_export_image():
     for r in records:
         content_lines = _wrap_text(pd, r.get('content') or '（无）', f_body, inner - 24)
         homework_lines = _wrap_text(pd, r.get('homework') or '（无）', f_body, inner - 24)
-        height = (30 + 34 + 26 + 22 + len(content_lines) * 26 +
+        height = (30 + 34 + 26 + 26 + 22 + len(content_lines) * 26 +
                   8 + 22 + len(homework_lines) * 26 + 8 + 34 + 18)
         cards.append((r, content_lines, homework_lines, height))
 
@@ -1980,6 +2024,9 @@ def api_study_export_image():
                       font=f_course, fill=(31, 41, 55))
             yy += 34
             draw.text((x, yy), '学生：' + (r.get('student_name') or '—'),
+                      font=f_label, fill=(107, 114, 128))
+            yy += 26
+            draw.text((x, yy), '机构：' + (r.get('institution_name') or '—'),
                       font=f_label, fill=(107, 114, 128))
             yy += 26
             draw.text((x, yy), '课程内容', font=f_label, fill=(37, 99, 235))
@@ -2737,10 +2784,11 @@ def api_study_export_csv():
     rows = _study_rows_for_range(start, end, request.args.get('student_id'))
     buf = StringIO()
     writer = csv.writer(buf)
-    writer.writerow(['id', 'date', 'student', 'course_name', 'content',
+    writer.writerow(['id', 'date', 'student', 'institution', 'course_name', 'content',
                      'homework', 'homework_status', 'schedule_id'])
     for r in rows:
         writer.writerow([r.get('id'), r.get('date'), _csv_safe(r.get('student_name')),
+                         _csv_safe(r.get('institution_name')),
                          _csv_safe(r.get('course_name')), _csv_safe(r.get('content')),
                          _csv_safe(r.get('homework')), _csv_safe(r.get('homework_status')),
                          r.get('schedule_id') if r.get('schedule_id') is not None else ''])

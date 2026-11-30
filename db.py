@@ -156,6 +156,14 @@ def init_db():
                 'sort_order': 'INTEGER NOT NULL DEFAULT 0',
             },
             'schedule': {'start_time': 'TEXT', 'end_time': 'TEXT'},
+            # 学习记录的机构快照：记录自己记住这节课属于哪个机构，不再靠
+            # student_id 反查学生当前归属——学生换机构后历史记录不会跟着漂移。
+            #   institution_id  ：归属机构 id；自招课用哨兵 0（与 schedule 表同一约定）；
+            #                     无法确定留 NULL。
+            #   institution_name：保存当时的机构名快照；机构改名/删除都不影响已存记录；
+            #                     自招课存「自招（不挂机构）」。
+            # 历史数据不回填：早期记录没有可靠的机构线索，按 NULL 展示为「—」。
+            'study_records': {'institution_id': 'INTEGER', 'institution_name': 'TEXT'},
         }
         for table, wanted in extra_columns.items():
             have = {row[1] for row in conn.execute('PRAGMA table_info(%s)' % table)}

@@ -6,10 +6,12 @@ const state = {
   weekStart: null,
   students: [],
   courses: [],
+  institutions: [],
   editingId: null,
   selectedCourse: null,
   suggestTimer: null,
   scheduleId: null,
+  scheduleInstitutionName: null,
   formPhotos: [],
   studentCombos: null
 };
@@ -79,11 +81,15 @@ function clearMessages() {
 }
 
 async function loadBase() {
-  const pair = await Promise.all([api('/api/students'), api('/api/courses')]);
+  const pair = await Promise.all([
+    api('/api/students'), api('/api/courses'), api('/api/institutions')
+  ]);
   state.students = pair[0];
   state.courses = pair[1];
+  state.institutions = pair[2];
   renderCourseList();
   syncStudentCombos();
+  updateInstitutionPreview();
 }
 
 // ---------- 可搜索学生下拉：输入框负责过滤，隐藏 input 存 id ----------
@@ -203,6 +209,34 @@ function syncStudentCombos() {
 function setFormStudent(id) {
   document.getElementById('sr-student').value = (id == null || id === '') ? '' : String(id);
   if (state.studentCombos) state.studentCombos.form.display();
+  updateInstitutionPreview();
+}
+
+// ---------- 「将保存的机构」预览：与后端 _resolve_record_institution 同一优先级 ----------
+// 带排课时取该节课的机构；否则按所选学生推断（自招=哨兵名，代课=学生当前机构）。
+function institutionNameById(id) {
+  const hit = state.institutions.filter(function (i) {
+    return String(i.id) === String(id);
+  })[0];
+  return hit ? hit.name : '';
+}
+
+function previewInstitution() {
+  if (state.scheduleId) {
+    return '排课 #' + state.scheduleId + ' · ' + (state.scheduleInstitutionName || '—');
+  }
+  const sid = document.getElementById('sr-student').value;
+  if (!sid) return '—';
+  const s = state.students.filter(function (x) { return String(x.id) === String(sid); })[0];
+  if (!s) return '—';
+  if (s.type === '自招') return '自招（不挂机构）';
+  if (s.institution_id == null || s.institution_id === '') return '—';
+  return institutionNameById(s.institution_id) || '—';
+}
+
+function updateInstitutionPreview() {
+  const input = document.getElementById('sr-source');
+  if (input) input.value = previewInstitution();
 }
 
 function renderCourseList() {
@@ -347,13 +381,11 @@ function prefillFromSchedule() {
   const q = new URLSearchParams(window.location.search);
   if (q.get('from') !== 'schedule') return;
   state.scheduleId = q.get('schedule_id') || null;
+  state.scheduleInstitutionName = q.get('institution_name') || null;
   if (q.get('date')) document.getElementById('sr-date').value = q.get('date');
   if (q.get('student_id')) setFormStudent(q.get('student_id'));
   if (q.get('course_name')) document.getElementById('sr-course').value = q.get('course_name');
-  const inst = q.get('institution_name') || '自招（不挂机构）';
-  document.getElementById('sr-source').value =
-    (state.scheduleId ? '排课 #' + state.scheduleId + ' · ' : '') + inst;
-  document.getElementById('sr-source-wrap').style.display = '';
+  updateInstitutionPreview();
   refreshPhrases();
 }
 
@@ -361,8 +393,7 @@ function resetRecordForm() {
   state.editingId = null;
   state.selectedCourse = null;
   state.scheduleId = null;
-  document.getElementById('sr-source-wrap').style.display = 'none';
-  document.getElementById('sr-source').value = '';
+  state.scheduleInstitutionName = null;
   document.getElementById('record-form').reset();
   document.getElementById('sr-date').value = fmtDate(new Date());
   document.getElementById('record-form-title').textContent = '新增学习记录';
@@ -372,6 +403,7 @@ function resetRecordForm() {
   clearFormPhotos();
   document.getElementById('phrase-content').innerHTML = '';
   document.getElementById('phrase-homework').innerHTML = '';
+  updateInstitutionPreview();
   if (state.studentCombos) {
     state.studentCombos.form.hide();
     state.studentCombos.filter.hide();
@@ -402,7 +434,8 @@ async function renderRecords() {
       '<div class="rc-head">' +
       '<strong>' + escapeHtml(r.course_name || '（未命名课程）') + '</strong>' +
       '<span class="rc-meta">' + escapeHtml(r.date) +
-      (r.student_name ? ' · ' + escapeHtml(r.student_name) : '') + '</span>' +
+      (r.student_name ? ' · ' + escapeHtml(r.student_name) : '') +
+      ' · 机构：' + escapeHtml(r.institution_name || '—') + '</span>' +
       '<span class="badge ' + statusClass(r.homework_status) + '">' +
       escapeHtml(r.homework_status) + '</span>' +
       '</div>' +
@@ -422,6 +455,9 @@ async function renderRecords() {
       const r = records.filter(function (x) { return x.id === id; })[0];
       if (!r) return;
       state.editingId = id;
+      // 编辑沿用这条记录自己的排课关联；不沿用页面上残留的其它排课 id
+      state.scheduleId = r.schedule_id == null ? null : r.schedule_id;
+      state.scheduleInstitutionName = r.institution_name || null;
       document.getElementById('sr-date').value = r.date;
       setFormStudent(r.student_id);
       document.getElementById('sr-course').value = r.course_name || '';
@@ -459,6 +495,9 @@ async function renderRecords() {
 
 function bindEvents() {
   initStudentCombos();
+
+  // 换学生后「将保存的机构」跟着变（组合框选定时会向隐藏域派发 change）
+  document.getElementById('sr-student').addEventListener('change', updateInstitutionPreview);
 
   document.getElementById('record-form').addEventListener('submit', async function (e) {
     e.preventDefault();
