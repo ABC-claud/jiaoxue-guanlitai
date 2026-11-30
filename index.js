@@ -60,6 +60,13 @@ function renderMetrics(d) {
     : (m.today_lessons === 0
       ? '今天没有要上的课'
       : '按开始时间排序，见下方今日课表');
+  // 跟进口径：课时不足与回访到期都进同一个列表，指标卡分开说清谁占几件
+  const rw = d.renewal_warnings || [];
+  const nRenew = rw.filter(function (x) { return x.follow === 'renew' || x.follow === 'both'; }).length;
+  const nDue = rw.filter(function (x) { return x.follow === 'due' || x.follow === 'both'; }).length;
+  const renewSub = !rw.length ? '课时充足且无到期回访'
+    : [nRenew ? ('课时不足 ' + nRenew + ' 人') : '',
+       nDue ? ('回访到期 ' + nDue + ' 人') : ''].filter(Boolean).join(' · ');
   const cards = [
     { label: '今日排课', value: m.today_lessons + ' 节', cls: '', sub: todaySub },
     { label: '本周完成课时', value: m.week_hours + ' h', cls: '',
@@ -67,9 +74,9 @@ function renderMetrics(d) {
     { label: '待补作业', value: m.pending_homework + ' 条',
       cls: m.pending_homework ? 'warn' : 'ok',
       sub: m.pending_homework ? '点下方「作业未完成」处理' : '全部已完成' },
-    { label: '续费预警', value: m.renewal_warnings + ' 人',
-      cls: m.renewal_warnings ? 'danger' : 'ok',
-      sub: m.renewal_warnings ? '剩余课时低于阈值' : '课时充足' },
+    { label: '跟进与续费', value: rw.length + ' 人',
+      cls: rw.length ? 'warn' : 'ok',
+      sub: renewSub },
   ];
   document.getElementById('metrics-box').innerHTML = cards.map(function (c) {
     return '<div class="metric ' + c.cls + '"><span>' + c.label + '</span>' +
@@ -261,14 +268,26 @@ function isDue(item, today) {
 }
 
 function renewRow(x, today) {
-  const cls = x.warning_level === 'danger' ? 'lv-danger' : 'lv-warn';
-  const due = isDue(x, today);
-  const dueTag = due
+  // follow: renew=只课时不足，due=只到回访日，both=两者都占
+  const follow = x.follow || (x.need_renew ? 'renew' : 'due');
+  const badges = [];
+  if (follow === 'renew' || follow === 'both') {
+    const cls = x.warning_level === 'danger' ? 'lv-danger' : 'lv-warn';
+    badges.push('<span class="badge ' + cls + '">' +
+      (x.warning_level === 'danger' ? '已用尽/透支' : '课时不足') + '</span>');
+  }
+  if (follow === 'due' || follow === 'both') {
+    const days = x.remind_overdue_days;
+    const text = (days !== null && days !== undefined && days > 0)
+      ? ('逾期 ' + days + ' 天') : '到回访日';
+    badges.push('<span class="badge" style="background:#e0e7ff;color:#3730a3">' +
+      text + '</span>');
+  }
+  const dueTag = isDue(x, today)
     ? '<span class="badge lv-warn">今天该催</span>' : '';
   return '<div class="row">' +
     '<span class="main">' + escapeHtml(x.name) + '</span>' +
-    '<span class="badge ' + cls + '">' +
-    (x.warning_level === 'danger' ? '已用尽/透支' : '课时不足') + '</span>' +
+    badges.join('') +
     dueTag +
     '<span class="grow"></span>' +
     '<span class="meta">剩余 ' + x.remaining + ' 次 · 待销课费 ￥' + x.pending_fee +
@@ -280,10 +299,10 @@ function renewRow(x, today) {
 
 function renderRenew(d) {
   document.getElementById('renew-label').textContent =
-    '剩余 ≤ ' + d.warning_threshold + ' 次触发预警 · 提醒到期的排在前面';
+    '剩余 ≤ ' + d.warning_threshold + ' 次或到了回访日都会列在这里，到期的排在前面';
   const box = document.getElementById('renew-box');
   const list = d.renewal_warnings.slice().sort(function (a, b) {
-    // 今天该催的排最前；其余按下次提醒日期升序（未设置排最后），再按剩余课时
+    // 到位（含逾期）的排最前；其余按下次提醒日期升序（未设置排最后），再按剩余课时
     const ra = isDue(a, d.today) ? 0 : (a.next_remind_at ? 1 : 2);
     const rb = isDue(b, d.today) ? 0 : (b.next_remind_at ? 1 : 2);
     if (ra !== rb) return ra - rb;
@@ -295,13 +314,14 @@ function renderRenew(d) {
   if (!list.length) {
     const total = d.self_recruit_total || 0;
     box.innerHTML = total
-      ? '<div class="empty">当前 ' + total + ' 名自招学生课时都充足，暂时不用催续费。</div>'
-      : '<div class="empty">还没有自招学生，续费预警只针对自招学生。</div>';
+      ? '<div class="empty">当前 ' + total + ' 名自招学生课时都充足，今天也没有到期的回访。</div>'
+      : '<div class="empty">还没有自招学生，跟进与续费只针对自招学生。</div>';
     return;
   }
-  // 口径说明：预警看剩余课时，提醒看日期，两件事分开列才不会漏催。
-  box.innerHTML = '<p class="hint" style="margin:0 0 10px">口径：预警按「剩余课时 ≤ ' +
-    d.warning_threshold + ' 次」算，提醒按「下次提醒日期」算；两列一起看才知道先催谁。</p>' +
+  // 口径说明：续费看剩余课时，回访看日期，两件事都进这个列表才不漏催。
+  box.innerHTML = '<p class="hint" style="margin:0 0 10px">口径：剩余课时 ≤ ' +
+    d.warning_threshold + ' 次会预警；下次提醒日期到了（含逾期）也会列进来。' +
+    '课时不足与回访到期是两件事，徽章分开标。</p>' +
     list.map(function (x) { return renewRow(x, d.today); }).join('');
 }
 

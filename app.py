@@ -282,7 +282,35 @@ def api_dashboard():
     pending_homework.sort(key=lambda r: (r['overdue_days'] is None,
                                          -(r['overdue_days'] or 0),
                                          str(r.get('date') or '')))
-    renewal_warnings = [x for x in overview['items'] if x.get('need_renew')]
+    # 首页跟进集合 = 「课时不足」∪「到了回访日」。
+    # 以前只取 need_renew，课时充足但该回访的学生根本不会出现在首页，
+    # 到期回访等于不可见；这里扩成并集，need_renew 本身语义不动（自招页等仍在用）。
+    renewal_warnings = []
+    for x in overview['items']:
+        overdue_days = None          # 正数=逾期，0=今天到期，None=没设日期/日期非法
+        raw_remind = x.get('next_remind_at')
+        if raw_remind:
+            try:
+                gap = (today - date.fromisoformat(str(raw_remind))).days
+            except (TypeError, ValueError):
+                gap = None
+            if gap is not None and gap >= 0:
+                overdue_days = gap
+        need_renew = bool(x.get('need_renew'))
+        is_due = overdue_days is not None
+        if not (need_renew or is_due):
+            continue
+        item = dict(x)
+        item['follow'] = ('both' if (need_renew and is_due)
+                          else 'renew' if need_renew else 'due')
+        item['remind_overdue_days'] = overdue_days
+        renewal_warnings.append(item)
+    # 先按到期日（越早越靠前，没日期排后），再按剩余课时升序，最后按姓名。
+    renewal_warnings.sort(key=lambda r: (
+        r['remind_overdue_days'] is None,
+        str(r.get('next_remind_at') or '9999-99-99'),
+        int(r.get('remaining') or 0),
+        str(r.get('name') or '')))
 
     week_hours = round(sum(float(x.get('hours') or 0) for x in week_schedule
                            if x.get('status') == '完成'), 2)
@@ -877,6 +905,10 @@ def _opt_contact_date(value, field):
 # 一键「今天联系」：上次联系记为今天，下次提醒顺延 14 天。
 # 14 天先写死（暂不抽 config），将来要可配置再抽；CHANGELOG 已注明这个决定。
 CONTACT_REMIND_DAYS = 14
+# 新建自招学生的「首次回访」：确认第一节课上没上、家长是否满意，
+# 与 14 天的常规回访不是一个语义（首次要的是开课确认，越早越好），
+# 故单独一个常量，不合并进 CONTACT_REMIND_DAYS。
+FIRST_CONTACT_DAYS = 3
 
 
 def _contact_today_values():
@@ -2574,18 +2606,27 @@ def api_self_recruit_student_create():
     source = str(d.get('source') or '').strip()
     if source and source not in SELF_RECRUIT_SOURCES:
         return jsonify({'error': 'source 不合法'}), 400
+    # 新学生默认 3 天后做首次回访；调用方显式带合法日期则以请求为准。
+    # 不回溯历史学生：老数据这两列保持原样（多为 NULL），改期仍走 PUT。
+    remind_at = (date.today() + timedelta(days=FIRST_CONTACT_DAYS)).isoformat()
+    if 'next_remind_at' in d:
+        try:
+            remind_at = _opt_contact_date(d.get('next_remind_at'), 'next_remind_at')
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
     conn = _conn()
     try:
         rate = _effective_self_recruit_rate(conn, d.get('self_recruit_rate'))
         homeroom = str(d.get('homeroom') or '').strip()
         cur = conn.execute(
             '''INSERT INTO students(name,type,institution_id,remark,gender,
-               self_recruit_rate,school,enroll_year,grade,class_type,friend_status,source,homeroom)
-               VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?)''',
+               self_recruit_rate,school,enroll_year,grade,class_type,friend_status,source,
+               homeroom,next_remind_at)
+               VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?,?)''',
             (name, SELF_RECRUIT_TYPE, str(d.get('remark') or ''), gender, rate,
              str(d.get('school') or '').strip(), str(d.get('enroll_year') or '').strip(),
              str(d.get('grade') or '').strip(), str(d.get('class_type') or '').strip(),
-             str(d.get('friend_status') or '').strip(), source, homeroom))
+             str(d.get('friend_status') or '').strip(), source, homeroom, remind_at))
         sid = cur.lastrowid
         _add_homeroom_candidate(conn, homeroom)
         if total is not None:
