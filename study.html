@@ -78,6 +78,21 @@
   .phrase-item button { border: 0; border-radius: 0; font-size: 12px; padding: 3px 9px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .phrase-item .phrase-del { border-left: 1px solid var(--line); padding: 3px 8px; color: var(--muted); }
 
+  /* 保存后「存为常用语」提示条：非阻断，置于表单上方，不遮表单 */
+  .phrase-hint {
+    display: none; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+    margin: 0 0 12px; padding: 9px 12px;
+    border: 1px solid #bfdbfe; border-left: 3px solid var(--accent);
+    border-radius: 9px; background: var(--accent-soft);
+    font-size: 13px;
+  }
+  .phrase-hint:not([hidden]) { display: flex; }
+  .phrase-hint .ph-text { flex: 1 1 240px; }
+  .phrase-hint .ph-actions { display: flex; gap: 8px; margin-left: auto; }
+  .phrase-hint .ph-actions button { font-size: 12px; padding: 4px 10px; }
+  .phrase-hint .ph-error { flex: 1 1 100%; color: #b91c1c; font-weight: 600; }
+  .phrase-hint.ok { border-color: #bbf7d0; border-left-color: #16a34a; background: #f0fdf4; color: #166534; }
+
   /* 记录列表（课程目录已迁到 /catalog.html，这里不再有课程行） */
   .record-list { display: flex; flex-direction: column; gap: 10px; }
   .record-card {
@@ -144,6 +159,7 @@
       <h2 id="record-form-title">新增学习记录</h2>
       <button id="cancel-edit" style="display:none">取消编辑</button>
     </div>
+    <div id="phrase-hint" class="phrase-hint" hidden></div>
     <form id="record-form">
       <div class="form-section">
         <div class="group-title">课程信息</div>

@@ -382,6 +382,119 @@ function refreshPhrases() {
   });
 }
 
+// ---------- 保存成功后浮出「存为常用语」：不自动写库，只在用户点击时保存 ----------
+// 本次会话里被「不用」过（课程名 + 文本）的，不再重复打扰；刷新页面即重置。
+const declinedPhraseKeys = {};
+let phraseHintTimer = null;
+let phrasePromptSeq = 0;
+
+function normPhrase(s) {
+  return String(s == null ? '' : s).trim().toLowerCase();
+}
+
+// 该课程名的标准内容：优先用刚选中的目录条目，其次按名称回目录里找；
+// 目录里没有这门课（自由输入）返回 null，视为「不是抄标准内容」。
+function standardContentFor(courseName) {
+  if (state.selectedCourse && state.selectedCourse.name === courseName) {
+    return state.selectedCourse.content || '';
+  }
+  const hit = state.courses.filter(function (c) { return c.name === courseName; })[0];
+  return hit ? (hit.content || '') : null;
+}
+
+function hidePhraseHint() {
+  const el = document.getElementById('phrase-hint');
+  if (phraseHintTimer) { clearTimeout(phraseHintTimer); phraseHintTimer = null; }
+  if (!el) return;
+  el.hidden = true;
+  el.className = 'phrase-hint';
+  el.innerHTML = '';
+}
+
+// 课程名为空时不给存，只提示补课程名
+function renderPhraseNoCourseHint() {
+  const el = document.getElementById('phrase-hint');
+  if (!el) return;
+  el.className = 'phrase-hint';
+  el.innerHTML = '<span class="ph-text">还没填课程名称，先补上课程名，才能把这段内容存为该课程的常用语。</span>' +
+    '<span class="ph-actions"><button type="button" data-phrase-skip>知道了</button></span>';
+  el.querySelector('[data-phrase-skip]').addEventListener('click', hidePhraseHint);
+  el.hidden = false;
+}
+
+function renderPhrasePrompt(snap, errMsg) {
+  const el = document.getElementById('phrase-hint');
+  if (!el) return;
+  const course = escapeHtml(snap.course);
+  const lead = snap.standard != null
+    ? '本次内容和「' + course + '」的标准内容不同，要存为该课程的常用语吗？'
+    : '要存为常用语吗？（课程：' + course + '）';
+  const err = errMsg
+    ? '<span class="ph-error">存常用语失败：' + escapeHtml(errMsg) + '，可重试。</span>'
+    : '';
+  el.className = 'phrase-hint';
+  el.innerHTML = err +
+    '<span class="ph-text">' + lead + '</span>' +
+    '<span class="ph-actions">' +
+    '<button type="button" class="primary" data-phrase-save>存为常用语</button>' +
+    '<button type="button" data-phrase-skip>不用</button>' +
+    '</span>';
+  el.querySelector('[data-phrase-save]').addEventListener('click', function () {
+    savePromptPhrase(snap, el);
+  });
+  el.querySelector('[data-phrase-skip]').addEventListener('click', function () {
+    declinedPhraseKeys[phraseKey(snap)] = true;
+    hidePhraseHint();
+  });
+  el.hidden = false;
+}
+
+function phraseKey(snap) {
+  return String(snap.course) + '\u0000' + normPhrase(snap.text);
+}
+
+async function savePromptPhrase(snap, el) {
+  const btns = el.querySelectorAll('button');
+  Array.prototype.forEach.call(btns, function (b) { b.disabled = true; });
+  const saveBtn = el.querySelector('[data-phrase-save]');
+  if (saveBtn) saveBtn.textContent = '保存中…';
+  try {
+    await api('/api/course-phrases', {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({ course_name: snap.course, kind: 'content', text: snap.text.trim() })
+    });
+    if (el !== document.getElementById('phrase-hint')) return;
+    el.className = 'phrase-hint ok';
+    el.innerHTML = '<span class="ph-text">已存为常用语 · 「' + escapeHtml(snap.course) + '」</span>';
+    phraseHintTimer = setTimeout(hidePhraseHint, 2000);
+  } catch (err) {
+    if (el !== document.getElementById('phrase-hint')) return;
+    renderPhrasePrompt(snap, err.message); // 提示条内展示原因，页面其它部分不受影响
+  }
+}
+
+// 三个条件全满足才提示：内容非空、与标准内容不同（自由输入视为不同）、没见过这条常用语
+async function maybePromptPhrase(snap) {
+  const seq = ++phrasePromptSeq; // 连续保存时只让最后一次的提示落地
+  const text = String(snap.text == null ? '' : snap.text).trim();
+  if (!text) return;
+  const course = String(snap.course == null ? '' : snap.course).trim();
+  if (!course) { renderPhraseNoCourseHint(); return; }
+  if (snap.standard != null && normPhrase(snap.standard) === normPhrase(text)) return;
+  if (declinedPhraseKeys[phraseKey(snap)]) return;
+  let items;
+  try {
+    items = await api('/api/course-phrases?course_name=' + encodeURIComponent(course) +
+      '&kind=content');
+  } catch (e) {
+    return; // 读不到已有常用语就不打扰
+  }
+  if (seq !== phrasePromptSeq) return;
+  const exists = (items || []).some(function (p) { return normPhrase(p.text) === normPhrase(text); });
+  if (exists) return;
+  renderPhrasePrompt(snap);
+}
+
 function prefillFromSchedule() {
   const q = new URLSearchParams(window.location.search);
   if (q.get('from') !== 'schedule') return;
@@ -395,6 +508,7 @@ function prefillFromSchedule() {
 }
 
 function resetRecordForm() {
+  hidePhraseHint();
   state.editingId = null;
   state.selectedCourse = null;
   state.scheduleId = null;
@@ -585,9 +699,16 @@ function bindEvents() {
       } else {
         showOk((state.editingId ? '记录已更新' : '记录已保存') + photoMsg);
       }
+      // 下面的 resetRecordForm 会清空表单，提示要用的值先抓快照
+      const phraseSnap = {
+        course: payload.course_name,
+        text: payload.content,
+        standard: standardContentFor(payload.course_name)
+      };
       resetRecordForm();
       await loadBase();
       await renderRecords();
+      maybePromptPhrase(phraseSnap).catch(function () {});
     } catch (err) {
       // 这节课已被记过（例如另一个标签页抢先保存）：切到那条记录的编辑态，
       // 而不是只弹一行错误让用户自己找。
