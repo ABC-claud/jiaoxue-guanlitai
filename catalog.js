@@ -70,13 +70,19 @@ function filterTopic(t, q) {
 }
 
 function itemHtml(it, q) {
-  return '<div class="item" data-cid="' + it.id + '">' +
+  // 标准内容被学习记录覆盖过：条目下多一行小字 + 撤销入口，其余布局不动。
+  const updated = it.content_updated_at ? String(it.content_updated_at) : '';
+  return '<div class="item' + (updated ? ' has-update' : '') + '" data-cid="' + it.id + '">' +
     '<span class="nm">' + highlight(it.name, q) + '</span>' +
     (it.content ? '<span class="ct">' + highlight(it.content, q) + '</span>' : '') +
     '<span class="acts">' +
       '<button type="button" data-item-edit="' + it.id + '">改</button>' +
       '<button type="button" class="danger" data-item-del="' + it.id + '">删</button>' +
-    '</span></div>';
+    '</span>' +
+    (updated ? '<div class="adopted-line"><span>标准内容于 ' +
+      escapeHtml(updated) + ' 被学习记录更新</span>' +
+      '<button type="button" data-item-revert="' + it.id + '">撤销</button></div>' : '') +
+    '</div>';
 }
 
 function topicHtml(t, q, totalInTopic) {
@@ -388,6 +394,18 @@ async function deleteItem(cid) {
   } catch (err) { showError(err); }
 }
 
+/* 撤销学习记录对标准内容的那次覆盖：回到上一版（只有一版，撤销后不能再撤） */
+async function revertItem(cid) {
+  const it = findItem(cid);
+  const label = it ? it.name : ('#' + cid);
+  try {
+    await api('/api/courses/' + cid + '/revert', { method: 'POST' });
+    await loadCatalog();
+    render();
+    showOk('已撤销：《' + label + '》的标准内容回到上一版');
+  } catch (err) { showError(err); }
+}
+
 /* ---------- 事件 ---------- */
 function bindEvents() {
   const box = document.getElementById('catalog-box');
@@ -409,6 +427,8 @@ function bindEvents() {
     if (editBtn) { openItemModal('edit', Number(editBtn.getAttribute('data-item-edit')), null); return; }
     const delBtn = e.target.closest('[data-item-del]');
     if (delBtn) { deleteItem(Number(delBtn.getAttribute('data-item-del'))); return; }
+    const revBtn = e.target.closest('[data-item-revert]');
+    if (revBtn) { revertItem(Number(revBtn.getAttribute('data-item-revert'))); return; }
     // 点到标题栏空白处才折叠，点按钮不折叠
     if (e.target.closest('.topic-head') && !e.target.closest('.topic-acts')) {
       toggleTopic(tid);

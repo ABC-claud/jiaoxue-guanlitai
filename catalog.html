@@ -67,6 +67,13 @@
   .item .acts { display: flex; gap: 10px; flex: 0 0 auto; opacity: .55; transition: .15s; }
   .item:hover .acts, .item:focus-within .acts { opacity: 1; }
   .item .acts button { font-size: 11px; padding: 2px 8px; }
+  /* 标准内容被学习记录覆盖过：条目内折一行提示，不改首行排布 */
+  .item.has-update { flex-wrap: wrap; }
+  .item .adopted-line {
+    flex: 1 0 100%; display: flex; align-items: center; gap: 8px;
+    margin-top: 2px; font-size: 11px; color: #b45309;
+  }
+  .item .adopted-line button { font-size: 11px; padding: 1px 7px; }
   .item.renaming { background: #eff6ff; }
   .item input.rename-input {
     flex: 1 1 auto; min-width: 0; font: inherit; padding: 3px 7px;

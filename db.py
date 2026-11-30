@@ -159,6 +159,13 @@ def init_db():
             'courses': {
                 'topic_id': 'INTEGER', 'grp': 'TEXT',
                 'sort_order': 'INTEGER NOT NULL DEFAULT 0',
+                # 标准内容反向沉淀：学习记录里改顺的内容可回写为课程标准。
+                #   content_prev        ：被覆盖前的上一版标准内容，只留一版，够撤销一次；
+                #                         撤销后置 NULL，表示回到原始状态。
+                #   content_updated_at  ：该标准内容最近一次被学习记录采纳的时间，
+                #                         格式 YYYY-MM-DD HH:MM:SS；NULL 表示从未被记录覆盖过。
+                'content_prev': 'TEXT',
+                'content_updated_at': 'TEXT',
             },
             'schedule': {'start_time': 'TEXT', 'end_time': 'TEXT'},
             # 学习记录的机构快照：记录自己记住这节课属于哪个机构，不再靠

@@ -1259,6 +1259,7 @@ def _like_pattern(q):
 # 改名就是批量 UPDATE courses.grp，多一张表只会多一份要同步的状态。
 COURSE_ITEM_SELECT = '''
     SELECT c.id, c.name, c.content, c.topic_id, c.grp, c.sort_order,
+           c.content_prev, c.content_updated_at,
            t.name AS topic_name
     FROM courses c LEFT JOIN course_topics t ON t.id = c.topic_id'''
 
@@ -1266,7 +1267,15 @@ COURSE_ITEM_SELECT = '''
 def _course_item(row):
     return {'id': row['id'], 'name': row['name'], 'content': row['content'] or '',
             'topic_id': row['topic_id'], 'topic_name': row['topic_name'],
-            'grp': row['grp'] or '', 'sort_order': int(row['sort_order'] or 0)}
+            'grp': row['grp'] or '', 'sort_order': int(row['sort_order'] or 0),
+            # 反向沉淀状态：content_prev 非空 = 可撤销一次；content_updated_at 非空 = 曾被记录覆盖。
+            'content_prev': row['content_prev'], 'content_updated_at': row['content_updated_at']}
+
+
+def _course_content_view(row):
+    """adopt / revert 的返回体：只回标准内容本身与可撤销状态。"""
+    return {'id': row['id'], 'name': row['name'], 'content': row['content'] or '',
+            'content_prev': row['content_prev'], 'content_updated_at': row['content_updated_at']}
 
 
 def _topic_node(tid, name, bucket):
@@ -1532,6 +1541,57 @@ def api_course_delete(cid):
             return jsonify({'error': '课程不存在'}), 404
         conn.commit()
         return jsonify({'deleted': cid})
+    finally:
+        conn.close()
+
+
+# ---------- 标准内容反向沉淀：记录 → 课程目录（覆盖前留一版，可撤销一次） ----------
+COURSE_CONTENT_MAX_LEN = 5000
+
+
+@app.route('/api/courses/<int:cid>/adopt', methods=['POST'])
+def api_course_content_adopt(cid):
+    """把一条学习记录的内容采纳为课程标准内容。绝不自动调用，必须由用户确认后请求。"""
+    d = request.get_json(force=True) or {}
+    content = str(d.get('content') or '')
+    if not content.strip():
+        return jsonify({'error': '课程内容不能为空'}), 400
+    if len(content) > COURSE_CONTENT_MAX_LEN:
+        return jsonify({'error': '课程内容超过 %d 字符' % COURSE_CONTENT_MAX_LEN}), 400
+    conn = _conn()
+    try:
+        row = conn.execute('SELECT id, content FROM courses WHERE id=?', (cid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '课程不存在'}), 404
+        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        # 只留上一版：第二次覆盖时，旧的一版直接被新的上一版顶掉。
+        conn.execute(
+            'UPDATE courses SET content_prev=?, content=?, content_updated_at=? WHERE id=?',
+            (row['content'], content, now, cid))
+        conn.commit()
+        out = conn.execute(COURSE_ITEM_SELECT + ' WHERE c.id=?', (cid,)).fetchone()
+        return jsonify(_course_content_view(out))
+    finally:
+        conn.close()
+
+
+@app.route('/api/courses/<int:cid>/revert', methods=['POST'])
+def api_course_content_revert(cid):
+    """撤销一次标准内容覆盖：回到上一版，撤销记录一并清空（视为原始状态）。"""
+    conn = _conn()
+    try:
+        row = conn.execute(
+            'SELECT id, content_prev FROM courses WHERE id=?', (cid,)).fetchone()
+        if row is None:
+            return jsonify({'error': '课程不存在'}), 404
+        if row['content_prev'] is None:
+            return jsonify({'error': '没有可撤销的上一版标准内容'}), 409
+        conn.execute(
+            'UPDATE courses SET content=?, content_prev=NULL, content_updated_at=NULL WHERE id=?',
+            (row['content_prev'], cid))
+        conn.commit()
+        out = conn.execute(COURSE_ITEM_SELECT + ' WHERE c.id=?', (cid,)).fetchone()
+        return jsonify(_course_content_view(out))
     finally:
         conn.close()
 

@@ -537,6 +537,40 @@ function weekUrls() {
   return { qs: qs, start: start, end: end };
 }
 
+// 内容归一化：trim + 连续空白压成一个空格，用来判断「记录内容是否与课程标准不同」。
+// 不忽略大小写与标点——那属于内容本身的差异，用户可能真的改了。
+function normContent(s) {
+  return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+}
+
+function courseByName(name) {
+  return (state.courses || []).filter(function (c) { return c.name === name; })[0] || null;
+}
+
+// 采纳/撤销后同步内存里的课程，避免重新拉全量列表；列表里其它引用（标准内容提示）也跟着新。
+function applyCourseContent(res) {
+  const hit = (state.courses || []).filter(function (c) { return c.id === res.id; })[0];
+  if (!hit) return;
+  hit.content = res.content;
+  hit.content_prev = res.content_prev;
+  hit.content_updated_at = res.content_updated_at;
+}
+
+// 记录卡上的沉淀按钮：内容与课程标准不同 → 「设为课程标准」；
+// 内容就是当前标准且留有一版可撤销 → 「已设为标准 · 可撤销」；其余不渲染。
+function adoptButtonHtml(r) {
+  if (!r.content || !r.content.trim()) return '';
+  const course = courseByName(r.course_name);
+  if (!course) return '';
+  if (normContent(r.content) !== normContent(course.content)) {
+    return '<button data-rec-adopt="' + r.id + '">设为课程标准</button>';
+  }
+  if (course.content_prev !== null && course.content_prev !== undefined) {
+    return '<button data-rec-revert="' + r.id + '">已设为标准 · 可撤销</button>';
+  }
+  return '';
+}
+
 async function renderRecords() {
   const u = weekUrls();
   document.getElementById('week-label').textContent = u.start + ' ~ ' + u.end;
@@ -566,6 +600,7 @@ async function renderRecords() {
       '<div class="rc-actions">' +
       '<button data-rec-edit="' + r.id + '">改</button>' +
       '<button class="danger" data-rec-del="' + r.id + '">删</button>' +
+      adoptButtonHtml(r) +
       '</div></div>';
   }).join('');
 
@@ -583,6 +618,45 @@ async function renderRecords() {
         await api('/api/study-records/' + id, { method: 'DELETE' });
         showOk('记录已删除');
         if (state.editingId === id) resetRecordForm();
+        await renderRecords();
+      } catch (err) { showError(err); }
+    });
+  });
+
+  // 记录内容 → 课程标准：覆盖前弹确认，绝不自动覆盖
+  Array.prototype.forEach.call(box.querySelectorAll('[data-rec-adopt]'), function (b) {
+    b.addEventListener('click', async function () {
+      const id = Number(b.getAttribute('data-rec-adopt'));
+      const r = (state.records || []).filter(function (x) { return x.id === id; })[0];
+      if (!r) return;
+      const course = courseByName(r.course_name);
+      if (!course) return;
+      if (!window.confirm('将用这段内容覆盖《' + course.name +
+        '》的标准内容，覆盖后可在课程目录撤销一次。')) return;
+      try {
+        const res = await api('/api/courses/' + course.id + '/adopt', {
+          method: 'POST', headers: JSON_HEADERS,
+          body: JSON.stringify({ content: r.content })
+        });
+        applyCourseContent(res);
+        showOk('已用这条记录覆盖《' + res.name + '》的标准内容');
+        await renderRecords();
+      } catch (err) { showError(err); }
+    });
+  });
+
+  // 撤销这次覆盖：回到上一版标准内容（只留一版，撤销后 content_prev 清空）
+  Array.prototype.forEach.call(box.querySelectorAll('[data-rec-revert]'), function (b) {
+    b.addEventListener('click', async function () {
+      const id = Number(b.getAttribute('data-rec-revert'));
+      const r = (state.records || []).filter(function (x) { return x.id === id; })[0];
+      if (!r) return;
+      const course = courseByName(r.course_name);
+      if (!course) return;
+      try {
+        const res = await api('/api/courses/' + course.id + '/revert', { method: 'POST' });
+        applyCourseContent(res);
+        showOk('已撤销，《' + res.name + '》的标准内容回到上一版');
         await renderRecords();
       } catch (err) { showError(err); }
     });
