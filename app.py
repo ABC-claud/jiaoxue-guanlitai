@@ -317,6 +317,8 @@ def api_dashboard():
             'by_institution': salary['by_institution'],
         },
         'warning_threshold': overview['warning_threshold'],
+        # 首页续费区块空态需要区分「没有自招学生」与「课时都充足」。
+        'self_recruit_total': overview['totals']['students'],
         'metrics': {
             'today_lessons': len(today_active),
             'today_cancelled': len(today_schedule) - len(today_active),
@@ -349,6 +351,7 @@ def api_student_profile(sid):
             SELECT st.id, st.name, st.type, st.remark, st.grade, st.school,
                    st.gender, st.score, st.enroll_year, st.class_type, st.homeroom,
                    st.friend_status, st.source, st.self_recruit_rate, st.owner_id,
+                   st.last_contact_at, st.next_remind_at,
                    i.name AS institution_name
             FROM students st LEFT JOIN institutions i ON i.id = st.institution_id
             WHERE st.id=?''', (sid,)).fetchone()
@@ -524,7 +527,8 @@ def api_institution_delete(iid):
 
 # ---------- 学生（排课关联） ----------
 _STUDENT_SELECT = ('SELECT id,name,type,institution_id,remark,grade,school,gender,score,'
-                   'enroll_year,class_type,homeroom,friend_status,owner_id '
+                   'enroll_year,class_type,homeroom,friend_status,owner_id,'
+                   'last_contact_at,next_remind_at '
                    'FROM students ')
 _GENDERS = ('男', '女', '未填写')
 _CLASS_TYPES = ('1V1', '1V2', '1V3', '1V多')
@@ -711,11 +715,33 @@ def api_student_update(sid):
                         return jsonify({'error': 'self_recruit_rate 必须是非负数字'}), 400
         else:
             source = None
+        # 续费跟进两列只对自招学生有意义：非自招学生收到也忽略并清空，
+        # 与上面 source 的处理方式一致（代课学生永远不显示、不落这两列）。
+        last_contact = row['last_contact_at']
+        next_remind = row['next_remind_at']
+        if stype == SELF_RECRUIT_TYPE:
+            try:
+                if 'last_contact_at' in d:
+                    last_contact = _opt_contact_date(d.get('last_contact_at'),
+                                                     'last_contact_at')
+                if 'next_remind_at' in d:
+                    next_remind = _opt_contact_date(d.get('next_remind_at'),
+                                                    'next_remind_at')
+            except _BadInput as e:
+                return jsonify({'error': str(e)}), 400
+            # 首页/自招页一键联系：只改这两列，不动其它字段（下次提醒顺延 14 天）。
+            if d.get('contact_today'):
+                last_contact, next_remind = _contact_today_values()
+        else:
+            last_contact = None
+            next_remind = None
         conn.execute('''UPDATE students SET name=?,type=?,institution_id=?,remark=?,
                         grade=?,school=?,gender=?,score=?,enroll_year=?,class_type=?,
-                        homeroom=?,friend_status=?,source=?,self_recruit_rate=? WHERE id=?''',
+                        homeroom=?,friend_status=?,source=?,self_recruit_rate=?,
+                        last_contact_at=?,next_remind_at=? WHERE id=?''',
                      (name, stype, inst, remark, grade, school, gender, score,
-                      enroll_year, class_type, homeroom, friend_status, source, sr_rate, sid))
+                      enroll_year, class_type, homeroom, friend_status, source, sr_rate,
+                      last_contact, next_remind, sid))
         _add_homeroom_candidate(conn, homeroom)
         conn.commit()
         out = conn.execute(_STUDENT_SELECT + 'WHERE id=?', (sid,)).fetchone()
@@ -834,6 +860,30 @@ def _req_date(value, field='date'):
     except ValueError:
         raise _BadInput(field + ' 须为 YYYY-MM-DD 格式的真实日期')
     return text
+
+
+def _opt_contact_date(value, field):
+    """续费跟进日期入参：空值表示清空（回落 NULL），非空必须是真实 YYYY-MM-DD。
+
+    复用 _req_date 的格式/真实性校验，避免再写一套日期判断；与 source 一样，
+    这两个字段只对自招学生有意义，代课学生收到也忽略（见 api_student_update）。
+    """
+    text = str(value or '').strip()
+    if not text:
+        return None
+    return _req_date(text, field)
+
+
+# 一键「今天联系」：上次联系记为今天，下次提醒顺延 14 天。
+# 14 天先写死（暂不抽 config），将来要可配置再抽；CHANGELOG 已注明这个决定。
+CONTACT_REMIND_DAYS = 14
+
+
+def _contact_today_values():
+    """返回 (last_contact_at, next_remind_at) 的一键联系日期值，均为 YYYY-MM-DD。"""
+    today = date.today()
+    return (today.isoformat(),
+            (today + timedelta(days=CONTACT_REMIND_DAYS)).isoformat())
 
 
 def _req_time_range(d):
@@ -2262,6 +2312,7 @@ def _self_recruit_overview(conn):
         SELECT st.id, st.name, st.remark, st.self_recruit_rate,
                st.gender, st.school, st.enroll_year, st.grade,
                st.class_type, st.friend_status, st.source,
+               st.last_contact_at, st.next_remind_at,
                COALESCE(SUM(e.total_count),0) AS total_enrolled,
                (SELECT COUNT(*) FROM schedule s
                  WHERE s.student_id=st.id AND s.status='完成') AS completed_count
@@ -2294,6 +2345,9 @@ def _self_recruit_overview(conn):
             'enroll_year': r['enroll_year'] or '', 'grade': r['grade'] or '',
             'class_type': r['class_type'] or '', 'friend_status': r['friend_status'] or '',
             'source': r['source'] or '',
+            # 续费跟进：只对自招学生存在（代课学生恒为 None，不返回给首页展示）。
+            'last_contact_at': r['last_contact_at'],
+            'next_remind_at': r['next_remind_at'],
             'total_enrolled': total, 'completed_count': completed,
             'remaining': remaining, 'pending_fee': fee,
             'warning_level': level, 'need_renew': level != 'ok',
@@ -2404,6 +2458,16 @@ def api_self_recruit_student_update(sid):
         for key in ('school', 'enroll_year', 'grade', 'class_type', 'friend_status', 'homeroom'):
             if key in d:
                 fields[key] = str(d.get(key) or '').strip()
+        # 续费跟进日期：空值 = 清空，非空必须是真实 YYYY-MM-DD；复用 _req_date 校验。
+        try:
+            for key in ('last_contact_at', 'next_remind_at'):
+                if key in d:
+                    fields[key] = _opt_contact_date(d.get(key), key)
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
+        # 自招页卡片一键「联系了」：与首页同一约定，下次提醒顺延 14 天。
+        if d.get('contact_today'):
+            fields['last_contact_at'], fields['next_remind_at'] = _contact_today_values()
         if fields:
             # 键全部来自上面的固定白名单，不接收前端拼进来的列名
             sql = 'UPDATE students SET ' + ','.join(k + '=?' for k in fields) + ' WHERE id=?'
@@ -2533,6 +2597,7 @@ def api_self_recruit_renewals():
     try:
         rows = conn.execute('''
             SELECT st.id, st.name, st.self_recruit_rate,
+                   st.last_contact_at, st.next_remind_at,
                    COALESCE(SUM(e.total_count),0) AS total_count,
                    COUNT(e.id) AS enrollment_count
             FROM students st
@@ -2554,6 +2619,8 @@ def api_self_recruit_renewals():
                 'total_count': count,
                 'total_amount': round(count * rate, 2),
                 'enrollment_count': int(r['enrollment_count']),
+                'last_contact_at': r['last_contact_at'],
+                'next_remind_at': r['next_remind_at'],
                 'enrollments': [],
             }
             items.append(item)

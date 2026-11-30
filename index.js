@@ -212,24 +212,97 @@ function renderHomework(d) {
   }).join('');
 }
 
+// 续费跟进日期只在自招学生上有意义；这里只做展示与「今天/逾期 N 天」换算。
+function parseDay(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  if (!m) return null;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (isNaN(dt.getTime())) return null;
+  dt.setHours(0, 0, 0, 0);
+  return dt;
+}
+
+function dayGap(fromStr, toStr) {
+  const a = parseDay(fromStr);
+  const b = parseDay(toStr);
+  if (!a || !b) return null;
+  return Math.round((b - a) / 86400000);
+}
+
+function mmdd(s) {
+  const p = String(s || '').split('-');
+  return p.length >= 3 ? (p[1] + '-' + p[2]) : String(s || '');
+}
+
+// 上次联系：「今天」/「N 天前」/「从未联系」
+function lastContactText(last, today) {
+  if (!last) return '从未联系';
+  const gap = dayGap(last, today);
+  if (gap === null) return escapeHtml(last);
+  if (gap <= 0) return gap === 0 ? '今天' : escapeHtml(last);
+  return gap + ' 天前';
+}
+
+// 下次提醒：「今天」/「逾期 N 天」/「MM-DD」/「未设置」
+function nextRemindText(next, today) {
+  if (!next) return '未设置';
+  const gap = dayGap(today, next);
+  if (gap === null) return escapeHtml(next);
+  if (gap === 0) return '今天';
+  if (gap < 0) return '逾期 ' + Math.abs(gap) + ' 天';
+  return mmdd(next);
+}
+
+// 今天该催：下次提醒日期已到或已过；没设提醒日期的不算（不硬塞进今天）
+function isDue(item, today) {
+  if (!item.next_remind_at) return false;
+  const gap = dayGap(today, item.next_remind_at);
+  return gap !== null && gap <= 0;
+}
+
+function renewRow(x, today) {
+  const cls = x.warning_level === 'danger' ? 'lv-danger' : 'lv-warn';
+  const due = isDue(x, today);
+  const dueTag = due
+    ? '<span class="badge lv-warn">今天该催</span>' : '';
+  return '<div class="row">' +
+    '<span class="main">' + escapeHtml(x.name) + '</span>' +
+    '<span class="badge ' + cls + '">' +
+    (x.warning_level === 'danger' ? '已用尽/透支' : '课时不足') + '</span>' +
+    dueTag +
+    '<span class="grow"></span>' +
+    '<span class="meta">剩余 ' + x.remaining + ' 次 · 待销课费 ￥' + x.pending_fee +
+    ' · 上次联系：' + lastContactText(x.last_contact_at, today) +
+    ' · 下次提醒：' + nextRemindText(x.next_remind_at, today) + '</span>' +
+    '<button type="button" data-contact="' + x.id + '" title="记录今天已联系，下次提醒顺延 14 天">今天联系</button>' +
+    '</div>';
+}
+
 function renderRenew(d) {
   document.getElementById('renew-label').textContent =
-    '剩余 ≤ ' + d.warning_threshold + ' 次触发预警';
+    '剩余 ≤ ' + d.warning_threshold + ' 次触发预警 · 提醒到期的排在前面';
   const box = document.getElementById('renew-box');
-  if (!d.renewal_warnings.length) {
-    box.innerHTML = '<div class="empty">目前没有需要续报的自招学生。</div>';
+  const list = d.renewal_warnings.slice().sort(function (a, b) {
+    // 今天该催的排最前；其余按下次提醒日期升序（未设置排最后），再按剩余课时
+    const ra = isDue(a, d.today) ? 0 : (a.next_remind_at ? 1 : 2);
+    const rb = isDue(b, d.today) ? 0 : (b.next_remind_at ? 1 : 2);
+    if (ra !== rb) return ra - rb;
+    const na = a.next_remind_at || '9999-99-99';
+    const nb = b.next_remind_at || '9999-99-99';
+    if (na !== nb) return na < nb ? -1 : 1;
+    return a.remaining - b.remaining;
+  });
+  if (!list.length) {
+    const total = d.self_recruit_total || 0;
+    box.innerHTML = total
+      ? '<div class="empty">当前 ' + total + ' 名自招学生课时都充足，暂时不用催续费。</div>'
+      : '<div class="empty">还没有自招学生，续费预警只针对自招学生。</div>';
     return;
   }
-  box.innerHTML = d.renewal_warnings.map(function (x) {
-    const cls = x.warning_level === 'danger' ? 'lv-danger' : 'lv-warn';
-    return '<div class="row">' +
-      '<span class="main">' + escapeHtml(x.name) + '</span>' +
-      '<span class="badge ' + cls + '">' +
-      (x.warning_level === 'danger' ? '已用尽/透支' : '课时不足') + '</span>' +
-      '<span class="grow"></span>' +
-      '<span class="meta">剩余 ' + x.remaining + ' 次 · 待销课费 ￥' + x.pending_fee + '</span>' +
-      '</div>';
-  }).join('');
+  // 口径说明：预警看剩余课时，提醒看日期，两件事分开列才不会漏催。
+  box.innerHTML = '<p class="hint" style="margin:0 0 10px">口径：预警按「剩余课时 ≤ ' +
+    d.warning_threshold + ' 次」算，提醒按「下次提醒日期」算；两列一起看才知道先催谁。</p>' +
+    list.map(function (x) { return renewRow(x, d.today); }).join('');
 }
 
 function renderSalary(d) {
@@ -370,8 +443,37 @@ function bindBlockToggle(btnId, boxId) {
 
 bindBlockToggle('salary-toggle', 'salary-box');
 
+// 续费预警行内「今天联系」：只记录联系日期，不改课时/报课；成功后重载首页，
+// 该生的下次提醒被顺延 14 天，于是从「今天该催」里消失。
+function bindRenew() {
+  const box = document.getElementById('renew-box');
+  if (!box) return;
+  box.addEventListener('click', async function (e) {
+    const btn = e.target && e.target.closest ? e.target.closest('button[data-contact]') : null;
+    if (!btn) return;
+    const id = btn.getAttribute('data-contact');
+    btn.disabled = true;
+    btn.textContent = '记录中…';
+    try {
+      const res = await fetch('/api/students/' + id, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contact_today: true })
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      await loadDashboard();
+    } catch (err) {
+      document.getElementById('app-error').textContent = '记录联系失败：' + err.message;
+      btn.disabled = false;
+      btn.textContent = '今天联系';
+    }
+  });
+}
+
 async function init() {
   bindBackup();
+  bindRenew();
   try {
     await loadDashboard();
   } catch (err) {

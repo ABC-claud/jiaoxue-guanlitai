@@ -83,7 +83,7 @@ function profileForm(s) {
   const isSelf = s.type === '自招';
   const gender = s.gender || '未填写';
   const foldNote = isSelf
-    ? '学校/年级/班型/届/班主任/分数/好友状态/来源/课时费'
+    ? '学校/年级/班型/届/班主任/分数/好友状态/来源/课时费/跟进日期'
     : '学校/年级/班型/届/班主任/分数/好友状态';
   let foldFields =
     pfField('学校', '<input id="pf-school" maxlength="30" value="' + escapeHtml(s.school || '') + '">') +
@@ -101,7 +101,12 @@ function profileForm(s) {
       pfField('来源', selectHtml('pf-source', [''].concat(SELF_RECRUIT_SOURCES),
         ['（不填）'].concat(SELF_RECRUIT_SOURCES), s.source || '')) +
       pfField('自招课时费（元/次）', '<input id="pf-rate" type="number" min="0" step="0.01" value="' +
-        (s.self_recruit_rate == null ? '' : escapeHtml(s.self_recruit_rate)) + '">');
+        (s.self_recruit_rate == null ? '' : escapeHtml(s.self_recruit_rate)) + '">') +
+      // 续费跟进日期：只对自招学生渲染（代课学生不显示、不提交这两项）
+      pfField('上次联系', '<input id="pf-last-contact" type="date" value="' +
+        escapeHtml(s.last_contact_at || '') + '">') +
+      pfField('下次提醒', '<input id="pf-next-remind" type="date" value="' +
+        escapeHtml(s.next_remind_at || '') + '">');
   }
   return '<section class="card"><div class="section-head"><h2>编辑档案</h2>' +
     '<span class="hint">必填仅姓名；保存后立即生效</span></div>' +
@@ -165,6 +170,9 @@ function bindProfileForm(s) {
         show('自招课时费必须是非负数字', false);
         return;
       }
+      // 空字符串 = 清空该日期；后端按 YYYY-MM-DD 或空处理，非法格式会 400。
+      payload.last_contact_at = document.getElementById('pf-last-contact').value;
+      payload.next_remind_at = document.getElementById('pf-next-remind').value;
     }
     const btn = form.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
@@ -210,6 +218,8 @@ function renderProfile(d) {
     profile.push(['来源', s.source || '—']);
     profile.push(['自招课时费', (s.self_recruit_rate == null || s.self_recruit_rate === '')
       ? '—' : '¥' + s.self_recruit_rate + '/次']);
+    profile.push(['上次联系', s.last_contact_at || '从未联系']);
+    profile.push(['下次提醒', s.next_remind_at || '—']);
   }
   html += '<section class="card"><div class="section-head"><h2>学员信息</h2>' +
     '<span class="hint">' + escapeHtml(s.type) +

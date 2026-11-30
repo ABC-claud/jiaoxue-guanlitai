@@ -150,6 +150,11 @@ def init_db():
                 # 本轮不做登录、不建账号表、不暴露到 UI、不按它筛选；唯一目的是让
                 # 每条记录从第一天起带归属，将来上云不用反猜某条数据是谁的。
                 'owner_id': 'INTEGER NOT NULL DEFAULT 1',
+                # 续费跟进：只对 type='自招' 的学生有意义（代课学生不展示、不接受写入）。
+                # last_contact_at 上次联系日期，next_remind_at 下次提醒日期，格式均 YYYY-MM-DD。
+                # 历史行默认 NULL，语义同 source/self_recruit_rate：与「自招专属」口径一致。
+                'last_contact_at': 'TEXT',
+                'next_remind_at': 'TEXT',
             },
             'courses': {
                 'topic_id': 'INTEGER', 'grp': 'TEXT',

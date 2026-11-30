@@ -23,6 +23,56 @@ function escapeHtml(v) {
   });
 }
 
+// ---------- 续费跟进：只对自招学生有意义 ----------
+function pad2(n) { return n < 10 ? '0' + n : String(n); }
+
+function dayStr(dt) {
+  return dt.getFullYear() + '-' + pad2(dt.getMonth() + 1) + '-' + pad2(dt.getDate());
+}
+
+function todayStr() {
+  const n = new Date();
+  return dayStr(new Date(n.getFullYear(), n.getMonth(), n.getDate()));
+}
+
+function parseDay(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  if (!m) return null;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return isNaN(dt.getTime()) ? null : dt;
+}
+
+function dayGap(fromStr, toStr) {
+  const a = parseDay(fromStr);
+  const b = parseDay(toStr);
+  if (!a || !b) return null;
+  return Math.round((b - a) / 86400000);
+}
+
+function lastContactText(last) {
+  if (!last) return '从未联系';
+  const gap = dayGap(last, todayStr());
+  if (gap === null) return escapeHtml(last);
+  if (gap === 0) return '今天';
+  if (gap > 0) return gap + ' 天前';
+  return escapeHtml(last);
+}
+
+function nextRemindText(next) {
+  if (!next) return '未设置';
+  const gap = dayGap(todayStr(), next);
+  if (gap === null) return escapeHtml(next);
+  if (gap === 0) return '今天';
+  if (gap < 0) return '逾期 ' + Math.abs(gap) + ' 天';
+  return escapeHtml(next);
+}
+
+function isDue(item) {
+  if (!item.next_remind_at) return false;
+  const gap = dayGap(todayStr(), item.next_remind_at);
+  return gap !== null && gap <= 0;
+}
+
 function showError(err) {
   document.getElementById('app-error').textContent = '操作失败：' + err.message;
 }
@@ -58,13 +108,18 @@ function cardHtml(it) {
   const badge = it.need_renew
     ? '<span class="badge badge-' + it.warning_level + '">' + warnText(it.warning_level) + '</span>'
     : '';
+  // 下次提醒已到期（含逾期）单独标出来，与「课时不足」是两件事。
+  const dueTag = isDue(it)
+    ? '<span class="badge badge-warn">今天该催</span>' : '';
+  const followLine = '<div class="stu-remark">上次联系：' + lastContactText(it.last_contact_at) +
+    ' · 下次提醒：' + nextRemindText(it.next_remind_at) + '</div>';
   const profile = [it.gender, it.school, it.enroll_year, it.grade,
                    it.class_type, it.friend_status, it.source]
     .filter(function (v) { return v !== null && v !== undefined && String(v).trim() !== ''; })
     .map(escapeHtml).join(' · ');
   let html = '<div class="stu-card' + cls + '">' +
     '<div class="stu-top">' +
-      '<span class="stu-name">' + escapeHtml(it.name) + '</span>' + badge +
+      '<span class="stu-name">' + escapeHtml(it.name) + '</span>' + badge + dueTag +
       (it.remark ? '<span class="stu-remark">' + escapeHtml(it.remark) + '</span>' : '') +
     '</div>' +
     (profile ? '<div class="stu-remark">' + profile + '</div>' : '') +
@@ -78,6 +133,7 @@ function cardHtml(it) {
     '<div class="fee-line">待销课费 = 剩余 ' + it.remaining + ' × ¥' + it.self_recruit_rate +
       ' = <strong>¥' + it.pending_fee + '</strong>' +
       (it.rate_from_student ? '' : '（老数据，沿用全局兜底费率）') + '</div>' +
+    followLine +
     '<div class="enroll-list"><div style="color:#6b7280;margin-bottom:4px">报课记录</div>';
 
   if (!it.enrollments.length) {
@@ -93,6 +149,7 @@ function cardHtml(it) {
   html += '</div>' +
     '<div class="stu-actions">' +
       '<button type="button" data-action="enroll" data-id="' + it.id + '">报课</button>' +
+      '<button type="button" data-action="contact" data-id="' + it.id + '" title="记录今天已联系，下次提醒顺延 14 天">联系了</button>' +
       '<button type="button" data-action="edit" data-id="' + it.id + '">改名/备注/课时费</button>' +
       '<button type="button" data-action="del" data-id="' + it.id + '">删除</button>' +
       '<a href="/student.html?sid=' + it.id + '" style="font-size:12px;color:#2563eb;align-self:center">完整档案</a>' +
@@ -269,6 +326,14 @@ function bindEvents() {
       runAndLoad(function () {
         return api('/api/self-recruit/students/' + id, {
           method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(payload)
+        });
+      });
+    } else if (action === 'contact') {
+      if (!item) return;
+      runAndLoad(function () {
+        return api('/api/self-recruit/students/' + id, {
+          method: 'PUT', headers: JSON_HEADERS,
+          body: JSON.stringify({ contact_today: true })
         });
       });
     } else if (action === 'del') {
