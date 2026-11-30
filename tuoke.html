@@ -89,22 +89,41 @@
 </style>
 </head>
 <body>
+<input type="checkbox" id="sidebar-toggle" aria-label="收起或展开侧边栏">
+<div class="app">
+  <aside class="sidebar">
+    <div class="sb-brand">
+      <span class="sb-mark">教</span>
+      <span class="sb-title">教学管理工作台</span>
+      <label class="sb-fold" for="sidebar-toggle" title="收起 / 展开侧边栏" role="button" aria-label="收起或展开侧边栏">
+        <svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg>
+      </label>
+    </div>
+    <div class="sb-search">⌕ 搜索功能</div>
+    <nav class="sb-nav">
+      <div class="sb-group">概览</div>
+      <a class="sb-link" href="/"><svg viewBox="0 0 16 16"><path d="M2 7 8 2l6 5v7H2z"/></svg><span>工作台首页</span></a>
+      <a class="sb-link" href="/schedule.html"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="11" rx="1"/><path d="M2 6h12M5 1v3M11 1v3"/></svg><span>排课与工资</span></a>
+      <a class="sb-link" href="/study.html"><svg viewBox="0 0 16 16"><path d="M3 2h9v12H3zM6 2v12"/></svg><span>学习记录</span></a>
+      <div class="sb-group">经营</div>
+      <a class="sb-link" href="/selfrecruit.html"><svg viewBox="0 0 16 16"><rect x="2" y="4" width="12" height="9" rx="1"/><path d="M2 6h12"/></svg><span>自招销课</span></a>
+      <a class="sb-link active" href="/tuoke.html"><svg viewBox="0 0 16 16"><path d="M2 14V9M6 14V5M10 14v-7M14 14V2"/></svg><span>拓科排课与利润</span></a>
+      <a class="sb-link" href="/dashboard.html"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg><span>数据看板</span></a>
+      <div class="sb-group">资料</div>
+      <a class="sb-link" href="/catalog.html"><svg viewBox="0 0 16 16"><path d="M2 4h4l2 2h6v8H2z"/></svg><span>课程目录</span></a>
+      <a class="sb-link" href="/student.html"><svg viewBox="0 0 16 16"><circle cx="8" cy="5" r="3"/><path d="M2 15c0-3 3-5 6-5s6 2 6 5"/></svg><span>学员档案</span></a>
+      <a class="sb-link" href="/changelog.html"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/></svg><span>更新日志</span></a>
+    </nav>
+    <div class="sb-user">
+      <span class="sb-avatar">海</span>
+      <span><span class="sb-who">海大</span><br><span class="sb-role">任课教师</span></span>
+    </div>
+  </aside>
+  <div class="workspace">
 <header>
+  <div class="head-crumb">教学管理工作台 / 拓科排课与利润</div>
   <h1>教学管理工作台</h1>
   <p>学生拓科排课与利润 · 独立体系：学生共享整库 students 表，利润 = 学生课时费 − 代课时费，仅「完成」课次计入，不进机构工资统计</p>
-  <nav>
-    <a href="/">工作台首页</a>
-    <a href="/schedule.html">排课与工资</a>
-    <a href="/study.html">学习记录</a>
-    <span class="nav-sep"></span>
-    <a href="/selfrecruit.html">自招销课</a>
-    <a href="/tuoke.html" class="active">拓科排课与利润</a>
-    <a href="/dashboard.html">数据看板</a>
-    <span class="nav-sep"></span>
-    <a href="/catalog.html">课程目录</a>
-    <a href="/student.html">学员档案</a>
-    <a href="/changelog.html">更新日志</a>
-  </nav>
 </header>
 <main>
   <div id="app-error"></div>
@@ -204,6 +223,8 @@
     </div>
   </section>
 </main>
+  </div>
+</div>
 
 <div id="modal" class="modal" hidden>
   <div class="modal-box">
