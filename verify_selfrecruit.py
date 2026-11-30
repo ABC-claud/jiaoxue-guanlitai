@@ -108,11 +108,14 @@ try:
     print('[5] 报课:', st, enr)
 
     # 排 3 节完成课（自招用 institution_id=0 哨兵）
+    # 日期必须落在当月：工资口径是 [月初, 下月初) 的纯日期区间（不含"≤今天"限制），
+    # 旧写法用 today+i，月末跑时后两天落进下月，8h 断言必挂（2026-11-30 连挂三次）。
     today = date.today()
+    month_first = today.replace(day=1)
     class_ids = []
     for i in range(3):
         st, cl = jreq('/api/schedule', 'POST', {
-            'date': (today + timedelta(days=i)).isoformat(),
+            'date': (month_first + timedelta(days=i)).isoformat(),
             'institution_id': 0,
             'student_id': sid,
             'course_name': '验证销课',
@@ -217,8 +220,10 @@ try:
     for x in created:
         st, res = jreq('/api/self-recruit/students/%d' % x, 'DELETE')
         assert st == 200, ('清理失败', st, res)
+    created_ok = list(created)   # 先留存，供下面的残留检查使用
     st, final = jreq('/api/self-recruit/summary')
-    assert not any(i['id'] in created for i in final['items']), '临时学生未清理干净'
+    assert not any(i['id'] in created_ok for i in final['items']), '临时学生未清理干净'
+    created.clear()              # 已删干净，finally 兜底不必再删
     cleaned_salary = salary_now()
     assert cleaned_salary == baseline, '清理后工资统计未恢复基线'
     print('[13] 临时数据已清理；工资统计恢复基线')
@@ -232,6 +237,17 @@ finally:
             print('[恢复] 自招费率已还原为 ¥%s/次' % orig_rate)
         except Exception as e:
             print('[警告] 自招费率未能自动还原（原值 %s）：%s' % (orig_rate, e))
+    # 断言中途失败时正文的清理段不会执行，临时学生与排课会留在库里，
+    # 而当日备份一旦拍在这批残留上，之后每次启动都会报「行数骤降」。所以这里兜底再删一遍。
+    for x in created:
+        try:
+            st, res = jreq('/api/self-recruit/students/%d' % x, 'DELETE')
+            if st != 200:
+                print('[警告] 断言失败后清理临时学生 %d 未成功：%s %s' % (x, st, res))
+            else:
+                print('[兜底清理] 已删除临时学生 %d' % x)
+        except Exception as e:
+            print('[警告] 断言失败后清理临时学生 %d 异常：%s' % (x, e))
     proc.terminate()
     try:
         proc.wait(timeout=5)
