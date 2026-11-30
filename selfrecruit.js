@@ -95,6 +95,7 @@ function cardHtml(it) {
       '<button type="button" data-action="enroll" data-id="' + it.id + '">报课</button>' +
       '<button type="button" data-action="edit" data-id="' + it.id + '">改名/备注/课时费</button>' +
       '<button type="button" data-action="del" data-id="' + it.id + '">删除</button>' +
+      '<a href="/student.html?sid=' + it.id + '" style="font-size:12px;color:#2563eb;align-self:center">完整档案</a>' +
       '<a href="/schedule.html" style="font-size:12px;color:#2563eb;align-self:center">去周排课表排课 →</a>' +
     '</div>' +
     '</div>';
@@ -219,7 +220,8 @@ function bindEvents() {
       enroll_year: document.getElementById('stu-enroll-year').value.trim(),
       grade: document.getElementById('stu-grade').value.trim(),
       class_type: document.getElementById('stu-class-type').value,
-      friend_status: document.getElementById('stu-friend').value.trim(),
+      homeroom: document.getElementById('stu-homeroom').value.trim(),
+      friend_status: document.getElementById('stu-friend').value,
       source: document.getElementById('stu-source').value,
       remark: document.getElementById('stu-remark').value.trim()
     };

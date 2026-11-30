@@ -347,7 +347,9 @@ def api_student_profile(sid):
     try:
         st = conn.execute('''
             SELECT st.id, st.name, st.type, st.remark, st.grade, st.school,
-                   st.gender, st.score, i.name AS institution_name
+                   st.gender, st.score, st.enroll_year, st.class_type, st.homeroom,
+                   st.friend_status, st.source, st.self_recruit_rate, st.owner_id,
+                   i.name AS institution_name
             FROM students st LEFT JOIN institutions i ON i.id = st.institution_id
             WHERE st.id=?''', (sid,)).fetchone()
         if st is None:
@@ -522,7 +524,7 @@ def api_institution_delete(iid):
 
 # ---------- 学生（排课关联） ----------
 _STUDENT_SELECT = ('SELECT id,name,type,institution_id,remark,grade,school,gender,score,'
-                   'enroll_year,class_type,homeroom,friend_status '
+                   'enroll_year,class_type,homeroom,friend_status,owner_id '
                    'FROM students ')
 _GENDERS = ('男', '女', '未填写')
 _CLASS_TYPES = ('1V1', '1V2', '1V3', '1V多')
@@ -687,11 +689,33 @@ def api_student_update(sid):
             enroll_year, class_type, homeroom, friend_status = _student_extra_fields(d, row)
         except _BadInput as e:
             return jsonify({'error': str(e)}), 400
+        # 来源与自招课时费是自招专属：代课学生一律清空来源（看板来源统计只算自招），
+        # 未传该键时沿用原值，传空则回落 NULL（课时费由全局兜底）。
+        source = row['source']
+        sr_rate = row['self_recruit_rate']
+        if stype == SELF_RECRUIT_TYPE:
+            if 'source' in d:
+                source = str(d.get('source') or '').strip() or None
+                if source and source not in SELF_RECRUIT_SOURCES:
+                    return jsonify({'error': 'source 不合法'}), 400
+            if 'self_recruit_rate' in d:
+                raw = d.get('self_recruit_rate')
+                if raw in (None, ''):
+                    sr_rate = None
+                else:
+                    try:
+                        sr_rate = float(raw)
+                    except (TypeError, ValueError):
+                        return jsonify({'error': 'self_recruit_rate 必须是数字'}), 400
+                    if sr_rate != sr_rate or sr_rate < 0:
+                        return jsonify({'error': 'self_recruit_rate 必须是非负数字'}), 400
+        else:
+            source = None
         conn.execute('''UPDATE students SET name=?,type=?,institution_id=?,remark=?,
                         grade=?,school=?,gender=?,score=?,enroll_year=?,class_type=?,
-                        homeroom=?,friend_status=? WHERE id=?''',
+                        homeroom=?,friend_status=?,source=?,self_recruit_rate=? WHERE id=?''',
                      (name, stype, inst, remark, grade, school, gender, score,
-                      enroll_year, class_type, homeroom, friend_status, sid))
+                      enroll_year, class_type, homeroom, friend_status, source, sr_rate, sid))
         _add_homeroom_candidate(conn, homeroom)
         conn.commit()
         out = conn.execute(_STUDENT_SELECT + 'WHERE id=?', (sid,)).fetchone()
@@ -2257,15 +2281,17 @@ def api_self_recruit_student_create():
     conn = _conn()
     try:
         rate = _effective_self_recruit_rate(conn, d.get('self_recruit_rate'))
+        homeroom = str(d.get('homeroom') or '').strip()
         cur = conn.execute(
             '''INSERT INTO students(name,type,institution_id,remark,gender,
-               self_recruit_rate,school,enroll_year,grade,class_type,friend_status,source)
-               VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?)''',
+               self_recruit_rate,school,enroll_year,grade,class_type,friend_status,source,homeroom)
+               VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?)''',
             (name, SELF_RECRUIT_TYPE, str(d.get('remark') or ''), gender, rate,
              str(d.get('school') or '').strip(), str(d.get('enroll_year') or '').strip(),
              str(d.get('grade') or '').strip(), str(d.get('class_type') or '').strip(),
-             str(d.get('friend_status') or '').strip(), source))
+             str(d.get('friend_status') or '').strip(), source, homeroom))
         sid = cur.lastrowid
+        _add_homeroom_candidate(conn, homeroom)
         if total is not None:
             conn.execute(
                 'INSERT INTO enrollments(student_id,total_count,enrolled_at) VALUES(?,?,?)',
@@ -2312,13 +2338,15 @@ def api_self_recruit_student_update(sid):
                     d.get('self_recruit_rate'), 'self_recruit_rate', minimum=0)
             except _BadInput as e:
                 return jsonify({'error': str(e)}), 400
-        for key in ('school', 'enroll_year', 'grade', 'class_type', 'friend_status'):
+        for key in ('school', 'enroll_year', 'grade', 'class_type', 'friend_status', 'homeroom'):
             if key in d:
                 fields[key] = str(d.get(key) or '').strip()
         if fields:
             # 键全部来自上面的固定白名单，不接收前端拼进来的列名
             sql = 'UPDATE students SET ' + ','.join(k + '=?' for k in fields) + ' WHERE id=?'
             conn.execute(sql, list(fields.values()) + [sid])
+            if 'homeroom' in fields:
+                _add_homeroom_candidate(conn, fields['homeroom'])
         conn.commit()
         updated = conn.execute('SELECT * FROM students WHERE id=?', (sid,)).fetchone()
         return jsonify(dict(updated))

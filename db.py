@@ -146,6 +146,10 @@ def init_db():
                 'score': 'REAL', 'enroll_year': 'TEXT', 'class_type': 'TEXT',
                 'homeroom': 'TEXT', 'friend_status': 'TEXT',
                 'self_recruit_rate': 'REAL', 'source': 'TEXT',
+                # 归属字段：1 = 本机主老师（当前唯一使用者），历史数据迁移时自动落 1。
+                # 本轮不做登录、不建账号表、不暴露到 UI、不按它筛选；唯一目的是让
+                # 每条记录从第一天起带归属，将来上云不用反猜某条数据是谁的。
+                'owner_id': 'INTEGER NOT NULL DEFAULT 1',
             },
             'courses': {
                 'topic_id': 'INTEGER', 'grp': 'TEXT',

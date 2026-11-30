@@ -250,11 +250,12 @@
               <option value="否" selected>好友状态：否</option>
               <option value="是">好友状态：是</option>
             </select>
+            <input id="student-remark" placeholder="备注" maxlength="100" title="备注（可空）">
           </div>
         </fieldset>
         <div class="form-actions"><button type="submit">添加学生</button></div>
       </form>
-      <p class="hint">自招学生请在「自招学生销课管理」页面添加；年级、学校、性别、分数、届、班型、班主任、好友状态都可留空，之后点学生行的「改」补填；班主任候选录入学生时自动积累，点 × 删除。</p>
+      <p class="hint">自招学生请在「自招学生销课管理」页面添加；年级、学校、性别、分数、届、班型、班主任、好友状态、备注都可留空，之后点学生行的「改」补填；班主任候选录入学生时自动积累，点 × 删除。</p>
       <p class="chips-label">班主任候选：</p>
       <div id="homeroom-chips" class="homeroom-chips"></div>
       <datalist id="homeroom-options"></datalist>

@@ -52,6 +52,143 @@ function moreBlock(kind, shown, total, hasMore) {
     (hasMore ? '<button class="more-btn" data-more="' + kind + '">加载更多</button>' : '');
 }
 
+// 学员档案是全站唯一的完整编辑面：不论学生从排课页还是自招页建立，都能在这里
+// 保存全部适用字段。来源与自招课时费是自招专属，type=代课 时完全不渲染。
+const CLASS_TYPES = ['1V1', '1V2', '1V3', '1V多'];
+const SELF_RECRUIT_SOURCES = ['转介绍', '小红书', '抖音', '公众号', '广告'];
+
+function canonicalClassType(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  const hit = CLASS_TYPES.filter(function (x) { return x.toLowerCase() === s.toLowerCase(); })[0];
+  return hit || s;
+}
+
+function selectHtml(id, values, labels, current) {
+  return '<select id="' + id + '">' + values.map(function (v, i) {
+    return '<option value="' + escapeHtml(v) + '"' +
+      (String(current == null ? '' : current) === v ? ' selected' : '') + '>' +
+      escapeHtml(labels ? labels[i] : v) + '</option>';
+  }).join('') + '</select>';
+}
+
+function pfField(label, inner, full) {
+  return '<label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)' +
+    (full ? ';grid-column:1/-1' : '') + '">' + label + inner + '</label>';
+}
+
+const PF_GRID = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 14px';
+
+function profileForm(s) {
+  const isSelf = s.type === '自招';
+  const gender = s.gender || '未填写';
+  const foldNote = isSelf
+    ? '学校/年级/班型/届/班主任/分数/好友状态/来源/课时费'
+    : '学校/年级/班型/届/班主任/分数/好友状态';
+  let foldFields =
+    pfField('学校', '<input id="pf-school" maxlength="30" value="' + escapeHtml(s.school || '') + '">') +
+    pfField('年级', '<input id="pf-grade" maxlength="10" value="' + escapeHtml(s.grade || '') + '">') +
+    pfField('班型', selectHtml('pf-class-type', ['', '1V1', '1V2', '1V3', '1V多'],
+      ['（不填）', '1V1', '1V2', '1V3', '1V多'], canonicalClassType(s.class_type))) +
+    pfField('届', '<input id="pf-enroll-year" maxlength="10" value="' + escapeHtml(s.enroll_year || '') + '">') +
+    pfField('班主任', '<input id="pf-homeroom" maxlength="30" value="' + escapeHtml(s.homeroom || '') + '">') +
+    pfField('分数', '<input id="pf-score" type="number" step="0.5" value="' +
+      (s.score == null ? '' : escapeHtml(s.score)) + '">') +
+    pfField('好友状态', selectHtml('pf-friend', ['', '是', '否'], ['（不填）', '是', '否'],
+      s.friend_status || ''));
+  if (isSelf) {
+    foldFields +=
+      pfField('来源', selectHtml('pf-source', [''].concat(SELF_RECRUIT_SOURCES),
+        ['（不填）'].concat(SELF_RECRUIT_SOURCES), s.source || '')) +
+      pfField('自招课时费（元/次）', '<input id="pf-rate" type="number" min="0" step="0.01" value="' +
+        (s.self_recruit_rate == null ? '' : escapeHtml(s.self_recruit_rate)) + '">');
+  }
+  return '<section class="card"><div class="section-head"><h2>编辑档案</h2>' +
+    '<span class="hint">必填仅姓名；保存后立即生效</span></div>' +
+    '<form id="pf-form">' +
+    '<div style="' + PF_GRID + '">' +
+    pfField('姓名 *', '<input id="pf-name" maxlength="30" required value="' +
+      escapeHtml(s.name || '') + '">') +
+    pfField('性别', selectHtml('pf-gender', ['未填写', '男', '女'], null, gender)) +
+    pfField('备注', '<input id="pf-remark" maxlength="100" value="' + escapeHtml(s.remark || '') + '">', true) +
+    '<details id="pf-fold" style="grid-column:1/-1">' +
+    '<summary style="cursor:pointer;font-size:12px;color:var(--muted)">选填档案（' + foldNote +
+    '）<span id="pf-filled" style="color:var(--accent);font-weight:600"></span></summary>' +
+    '<div style="' + PF_GRID + ';padding-top:10px">' + foldFields + '</div>' +
+    '</details>' +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:10px;margin-top:12px">' +
+    '<button type="submit" class="primary">保存档案</button>' +
+    '<span id="pf-msg" class="hint" style="margin:0"></span></div>' +
+    '</form></section>';
+}
+
+function bindProfileForm(s) {
+  const form = document.getElementById('pf-form');
+  if (!form) return;
+  const fold = document.getElementById('pf-fold');
+  const note = document.getElementById('pf-filled');
+  const foldInputs = fold
+    ? Array.prototype.slice.call(fold.querySelectorAll('input, select')) : [];
+  function updateNote() {
+    const n = foldInputs.filter(function (f) { return String(f.value).trim() !== ''; }).length;
+    if (note) note.textContent = n > 0 ? ' · 已填 ' + n + ' 项' : '';
+  }
+  foldInputs.forEach(function (f) {
+    f.addEventListener('input', updateNote);
+    f.addEventListener('change', updateNote);
+  });
+  updateNote();
+
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    const msg = document.getElementById('pf-msg');
+    function show(t, ok) { if (msg) { msg.textContent = t; msg.style.color = ok ? '#15803d' : '#dc2626'; } }
+    const payload = {
+      name: document.getElementById('pf-name').value.trim(),
+      gender: document.getElementById('pf-gender').value,
+      remark: document.getElementById('pf-remark').value.trim(),
+      school: document.getElementById('pf-school').value.trim(),
+      grade: document.getElementById('pf-grade').value.trim(),
+      class_type: document.getElementById('pf-class-type').value,
+      enroll_year: document.getElementById('pf-enroll-year').value.trim(),
+      homeroom: document.getElementById('pf-homeroom').value.trim(),
+      score: document.getElementById('pf-score').value.trim(),
+      friend_status: document.getElementById('pf-friend').value
+    };
+    if (!payload.name) { show('姓名不能为空', false); return; }
+    if (s.type === '自招') {
+      payload.source = document.getElementById('pf-source').value;
+      const raw = document.getElementById('pf-rate').value.trim();
+      payload.self_recruit_rate = raw === '' ? null : Number(raw);
+      if (raw !== '' && (!isFinite(payload.self_recruit_rate) || payload.self_recruit_rate < 0)) {
+        show('自招课时费必须是非负数字', false);
+        return;
+      }
+    }
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/students/' + s.id, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      await loadProfile(s.id);
+      const fresh = document.getElementById('pf-msg');
+      if (fresh) { fresh.textContent = '已保存'; fresh.style.color = '#15803d'; }
+      const sel = document.getElementById('student-select');
+      const opt = sel && sel.options[sel.selectedIndex];
+      if (opt) opt.textContent = payload.name + '（' + s.type + '）';
+    } catch (err) {
+      show('保存失败：' + err.message, false);
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
 function renderProfile(d) {
   const s = d.student;
   const st = d.stats;
@@ -69,15 +206,21 @@ function renderProfile(d) {
     ['性别', (s.gender && s.gender !== '未填写') ? s.gender : '—'],
     ['分数', hasScore ? s.score + ' 分' : '—'],
   ];
+  if (s.type === '自招') {
+    profile.push(['来源', s.source || '—']);
+    profile.push(['自招课时费', (s.self_recruit_rate == null || s.self_recruit_rate === '')
+      ? '—' : '¥' + s.self_recruit_rate + '/次']);
+  }
   html += '<section class="card"><div class="section-head"><h2>学员信息</h2>' +
     '<span class="hint">' + escapeHtml(s.type) +
     (s.institution_name ? ' · ' + escapeHtml(s.institution_name) : '') +
-    (s.remark ? ' · ' + escapeHtml(s.remark) : '') + '</span>' +
-    '<a class="btn-link" href="/schedule.html">去排课页改资料</a></div>' +
+    (s.remark ? ' · ' + escapeHtml(s.remark) : '') + '</span></div>' +
     '<div class="metrics">' + profile.map(function (p) {
       return '<div class="metric"><span>' + p[0] + '</span><strong>' +
         escapeHtml(p[1]) + '</strong></div>';
     }).join('') + '</div></section>';
+
+  html += profileForm(s);
 
   html += '<section class="card"><div class="section-head"><h2>学习概览</h2>' +
     '<a class="btn-link" href="/study.html?student_id=' + s.id +
@@ -121,6 +264,7 @@ function renderProfile(d) {
       d.record_total, d.record_has_more) + '</div></section>';
 
   document.getElementById('profile-box').innerHTML = html;
+  bindProfileForm(s);
 }
 
 async function loadProfile(sid) {

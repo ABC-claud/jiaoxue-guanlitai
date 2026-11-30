@@ -134,13 +134,14 @@
       <label>自招课时费 *（元/次）<input id="stu-rate" type="number" min="0" step="0.01" placeholder="如 800" required></label>
       <label>报课次数 *（初始课次）<input id="stu-count" type="number" min="1" step="1" placeholder="如 10" required></label>
       <details class="form-fold" id="stu-optional">
-        <summary>选填档案（学校/年级/来源等 7 项）<span class="filled-note" id="stu-filled-note" hidden></span></summary>
+        <summary>选填档案（学校/年级/来源等 8 项）<span class="filled-note" id="stu-filled-note" hidden></span></summary>
         <div class="form-grid">
           <label>学校<input id="stu-school" placeholder="学校（可选）"></label>
           <label>届<input id="stu-enroll-year" placeholder="如 2024届"></label>
           <label>年级<input id="stu-grade" placeholder="如 高一"></label>
-          <label>班型<select id="stu-class-type"><option value="">请选择</option><option value="1v1">1v1</option><option value="1v2">1v2</option><option value="1v3">1v3</option><option value="1v多">1v多</option></select></label>
-          <label>好友状态<input id="stu-friend" placeholder="好友状态（可选）"></label>
+          <label>班型<select id="stu-class-type"><option value="">请选择</option><option value="1V1">1V1</option><option value="1V2">1V2</option><option value="1V3">1V3</option><option value="1V多">1V多</option></select></label>
+          <label>班主任<input id="stu-homeroom" placeholder="班主任（可选）" maxlength="30"></label>
+          <label>好友状态<select id="stu-friend"><option value="">请选择</option><option value="是">是</option><option value="否">否</option></select></label>
           <label>来源<select id="stu-source"><option value="">请选择</option><option value="转介绍">转介绍</option><option value="小红书">小红书</option><option value="抖音">抖音</option><option value="公众号">公众号</option><option value="广告">广告</option></select></label>
           <label>备注<input id="stu-remark" placeholder="备注（可选）"></label>
         </div>

@@ -374,6 +374,8 @@ function startStudentEdit(id) {
     '<input class="stu-input sm" data-f="homeroom" maxlength="30" value="' + escapeHtml(stu.homeroom || '') +
     '" placeholder="班主任" list="homeroom-options">' +
     '<select class="stu-input sm" data-f="friend_status" title="好友状态">' + friendOpts + '</select>' +
+    '<input class="stu-input" data-f="remark" maxlength="100" value="' + escapeHtml(stu.remark || '') +
+    '" placeholder="备注">' +
     '<span class="stu-grow"></span>' +
     '<button type="button" data-stu-save>保存</button>' +
     '<button type="button" data-stu-cancel>取消</button>';
@@ -398,7 +400,8 @@ function startStudentEdit(id) {
           gender: val('gender'),
           score: val('score').trim(),
           homeroom: val('homeroom').trim(),
-          friend_status: val('friend_status')
+          friend_status: val('friend_status'),
+          remark: val('remark').trim()
         })
       });
       await loadBase();
@@ -990,7 +993,8 @@ function bindEvents() {
           enroll_year: document.getElementById('student-enroll-year').value.trim(),
           class_type: document.getElementById('student-class-type').value,
           homeroom: document.getElementById('student-homeroom').value.trim(),
-          friend_status: document.getElementById('student-friend-status').value
+          friend_status: document.getElementById('student-friend-status').value,
+          remark: document.getElementById('student-remark').value.trim()
         })
       });
       e.target.reset();
