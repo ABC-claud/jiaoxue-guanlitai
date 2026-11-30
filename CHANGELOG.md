@@ -10,7 +10,7 @@
 
 覆盖时 `courses` 新增两列：`content_prev` 只保存被覆盖前的上一版标准内容（再覆盖一次就顶掉上一版，永远只留一版），`content_updated_at` 记录最近一次被学习记录采纳的时间。课程目录里被记录更新过的条目会多一行小字「标准内容于 <时间> 被学习记录更新」和「撤销」按钮：撤销后标准内容回到上一版，同时清空这两列，视为从未被覆盖、之后不能再撤。**绝不自动覆盖**——没有用户确认，不会写 `courses.content`。
 
-接口新增 `POST /api/courses/<id>/adopt`（空内容、超过 5000 字符返回 400）与 `POST /api/courses/<id>/revert`（没有上一版返回 409），`/api/courses` 与课程目录树一并返回这两列。只改 `app.py` 的课程接口、`db.py` 的幂等补列、`study.js` 的记录卡、`catalog.js` 与 `catalog.html`（只加一行提示小字与样式）；不动 `study_records`、不动来源/机构/归属字段、不动导出逻辑。
+接口新增 `POST /api/courses/<id>/adopt`（空内容、超过 5000 字符返回 400）与 `POST /api/courses/<id>/revert`（没有上一版返回 409），`/api/courses` 与课程目录树一并返回这两列。**另外**：若在课程目录里手动改了标准内容，`content_prev` 与 `content_updated_at` 会一并清空——手改之后不再有「撤销」资格，否则撤销会把手改的内容悄悄覆盖回更早的版本。只改 `app.py` 的课程接口、`db.py` 的幂等补列、`study.js` 的记录卡、`catalog.js` 与 `catalog.html`（只加一行提示小字与样式）；不动 `study_records`、不动来源/机构/归属字段、不动导出逻辑。
 
 ### 周报长图拼入讲义照片缩略图，家长在图上能看见讲义了
 

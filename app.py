@@ -1518,11 +1518,15 @@ def api_course_update(cid):
             return jsonify({'error': err}), 400
         if not _topic_exists(conn, payload['topic_id']):
             return jsonify({'error': '专题不存在'}), 400
+        # 手动改了标准内容，上一版快照就失效：不清空的话，「撤销」会把手改的内容
+        # 覆盖回采纳前的版本，用户看不出为什么。改了内容即失去撤销资格。
+        sql = 'UPDATE courses SET name=?,content=?,topic_id=?,grp=?'
+        params = [payload['name'], payload['content'], payload['topic_id'], payload['grp']]
+        if (payload['content'] or '') != (row['content'] or ''):
+            sql += ',content_prev=NULL,content_updated_at=NULL'
+        sql += ' WHERE id=?'
         try:
-            conn.execute(
-                'UPDATE courses SET name=?,content=?,topic_id=?,grp=? WHERE id=?',
-                (payload['name'], payload['content'], payload['topic_id'],
-                 payload['grp'], cid))
+            conn.execute(sql, params + [cid])
         except sqlite3.IntegrityError:
             return jsonify({'error': '课程「%s」已存在' % payload['name']}), 400
         conn.commit()
