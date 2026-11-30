@@ -19,9 +19,13 @@ if not defined PY (
 
 if not defined PY goto nodeps
 
-rem 结束占用 5010 的旧进程
-rem 改了代码却还跑旧进程时，症状是「功能明明做了，页面却报旧错」——
-rem 2026-11-29 学习记录作业状态、自招续报接口两次故障都是这个原因，故启动前先清端口。
+rem Kill stale process on 5010 before start.
+rem Reason: if code changed but the old process keeps running, the page reports
+rem stale errors. Two failures on 2026-11-29 (homework status, self-recruit
+rem renewals) were both caused by this, so clear the port on every start.
+rem NOTE: keep this block ASCII-only. cmd parses .cmd bytes with the console
+rem code page, and full-width Chinese punctuation can be split into command
+rem separators, which prints a spurious "is not recognized" line at startup.
 for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":5010" ^| findstr /i "LISTENING"') do (
   echo Stopping stale process on port 5010: PID %%p
   taskkill /f /pid %%p >nul 2>&1
