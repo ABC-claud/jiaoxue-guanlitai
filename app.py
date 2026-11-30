@@ -1994,6 +1994,96 @@ def _round_rect(draw, box, radius, **kwargs):
         draw.rectangle(box, **kwargs)
 
 
+# 周报长图里的讲义照片缩略图：宽固定 240，一行最多 2 张，最多 4 张
+_PHOTO_THUMB_W = 240
+_PHOTO_COLS = 2
+_PHOTO_MAX_SHOWN = 4
+_PHOTO_GAP = 12
+
+
+def _photo_abs_path(path):
+    """库里存的是 data/uploads/xxx 相对路径，转成本机绝对路径。"""
+    if not path:
+        return None
+    if os.path.isabs(path):
+        return path
+    return os.path.join(app.root_path, path)
+
+
+def _study_photo_thumbs(photos):
+    """探测可显示的照片尺寸：宽固定 240，高按原图比例。
+
+    文件缺失或 PIL 打不开的静默丢弃，不让导出 500；只读文件头取尺寸，
+    不把整张原图留到内存里（真正绘制时再 thumbnail 缩小）。
+    """
+    thumbs = []
+    for p in photos or []:
+        full = _photo_abs_path(p.get('path'))
+        if not full or not os.path.isfile(full):
+            continue
+        try:
+            with Image.open(full) as im:
+                w0, h0 = im.size
+        except (OSError, ValueError):
+            continue
+        if not w0 or not h0:
+            continue
+        th = int(round(_PHOTO_THUMB_W * h0 / float(w0)))
+        th = max(1, min(th, 1000))   # 极端长图给个上限，避免长图失控
+        thumbs.append({'path': full, 'w': _PHOTO_THUMB_W, 'h': th})
+    return thumbs
+
+
+def _photo_grid(thumbs):
+    """把缩略图切成行，返回 (按行分组, 每行高度, 超出张数)。"""
+    shown = thumbs[:_PHOTO_MAX_SHOWN]
+    rows = [shown[i:i + _PHOTO_COLS] for i in range(0, len(shown), _PHOTO_COLS)]
+    row_heights = [max(t['h'] for t in row) for row in rows]
+    overflow = max(0, len(thumbs) - len(shown))
+    return rows, row_heights, overflow
+
+
+def _paste_photo_thumb(canvas, draw, thumb, x, y):
+    """把一张缩略图贴到画布指定位置，加 1px 浅灰边框。
+
+    PIL 是惰性加载，这里 with 打开用完即关，避免泄漏文件句柄；
+    大图先 thumbnail() 缩到目标宽度再贴，不把原图全尺寸铺到画布上。
+    """
+    full = thumb['path']
+    w, h = thumb['w'], thumb['h']
+    if not os.path.isfile(full):
+        return
+    patch = None
+    try:
+        with Image.open(full) as src:
+            src.thumbnail((w, h))
+            size = src.size
+            patch = Image.new('RGB', size, (255, 255, 255))
+            if src.mode in ('RGBA', 'LA') or (
+                    src.mode == 'P' and 'transparency' in src.info):
+                rgba = src.convert('RGBA')
+                try:
+                    patch.paste(rgba, (0, 0), rgba)
+                finally:
+                    rgba.close()
+            else:
+                rgb = src.convert('RGB')
+                try:
+                    patch.paste(rgb, (0, 0))
+                finally:
+                    rgb.close()
+    except (OSError, ValueError):
+        if patch is not None:
+            patch.close()
+        return
+    try:
+        canvas.paste(patch, (x, y))
+    finally:
+        patch.close()
+    draw.rectangle([x, y, x + size[0] - 1, y + size[1] - 1],
+                   outline=(226, 232, 240))
+
+
 @app.route('/api/study-records/export.png')
 def api_study_export_image():
     start, end = _week_range(request.args.get('start'), request.args.get('end'))
@@ -2010,6 +2100,8 @@ def api_study_export_image():
     conn = _conn()
     try:
         records = _list(conn.execute(sql, params).fetchall())
+        # 照片按 sort_order, id 挂到记录上，导出时拼进卡片
+        _attach_photos(conn, records)
     finally:
         conn.close()
 
@@ -2052,10 +2144,21 @@ def api_study_export_image():
         homework_lines = _wrap_text(pd, r.get('homework') or '（无）', f_body, inner - 24)
         height = (30 + 34 + 26 + 26 + 22 + len(content_lines) * 26 +
                   8 + 22 + len(homework_lines) * 26 + 8 + 34 + 18)
-        cards.append((r, content_lines, homework_lines, height))
+        # 照片区：必须先算进卡片高度，否则会画到卡片/画布外
+        rows, row_heights, overflow = _photo_grid(
+            _study_photo_thumbs(r.get('photos') or []))
+        photo_block = 0
+        if rows:
+            # 上留白 + 各行高度 + 行间距 + 下留白
+            photo_block = 14 + sum(row_heights) + _PHOTO_GAP * (len(rows) - 1) + 14
+            if overflow:
+                photo_block += 22
+        height += photo_block
+        cards.append((r, content_lines, homework_lines, rows, row_heights,
+                      overflow, height))
 
     gap = 16
-    H = 170 + sum(c[3] for c in cards) + max(0, len(cards) - 1) * gap + 80
+    H = 170 + sum(c[6] for c in cards) + max(0, len(cards) - 1) * gap + 80
     H = max(H, 420)
     img = Image.new('RGB', (W, H), (245, 247, 251))
     draw = ImageDraw.Draw(img)
@@ -2080,7 +2183,8 @@ def api_study_export_image():
         draw.text((pad + 20, y + 45), '本周暂无学习记录',
                   font=f_course, fill=(107, 114, 128))
     else:
-        for idx, (r, clines, hlines, height) in enumerate(cards, 1):
+        for idx, (r, clines, hlines, prows, prow_h, pover, height) in \
+                enumerate(cards, 1):
             _round_rect(draw, [pad, y, W - pad, y + height], 14,
                         fill='white', outline=(229, 231, 235))
             x = pad + 18
@@ -2113,6 +2217,17 @@ def api_study_export_image():
             tw = _text_width(draw, label, f_label)
             _round_rect(draw, [x, yy, x + tw + 20, yy + 28], 14, fill=bg)
             draw.text((x + 10, yy + 2), label, font=f_label, fill=fg)
+            # 作业区之后的讲义照片缩略图（缺失/损坏的已在算高时剔除）
+            if prows:
+                py = yy + 28 + 14
+                for row, rh in zip(prows, prow_h):
+                    for col, thumb in enumerate(row):
+                        bx = x + col * (_PHOTO_THUMB_W + _PHOTO_GAP)
+                        _paste_photo_thumb(img, draw, thumb, bx, py)
+                    py += rh + _PHOTO_GAP
+                if pover:
+                    draw.text((x, py - _PHOTO_GAP + 2), '+%d 张' % pover,
+                              font=f_footer, fill=(107, 114, 128))
             y += height + gap
 
     draw.text((pad, H - 46),
