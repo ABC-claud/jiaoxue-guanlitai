@@ -550,7 +550,7 @@ function makeClassCard(it, isConflict) {
   const actions = document.createElement('div');
   actions.className = 'cc-actions';
   // 两组：状态/记录（长标签）一组，改/删一组。组间可换行，组内不许拆散，
-  // 否则窄列里会出现「生成学习记录 改 / 删」这种断法
+  // 否则窄列里会出现「记这节课 改 / 删」这种断法
   const groupMain = document.createElement('div');
   groupMain.className = 'cc-group';
   const groupEdit = document.createElement('div');
@@ -559,8 +559,16 @@ function makeClassCard(it, isConflict) {
   bStatus.textContent = '切换状态';
   bStatus.addEventListener('click', function () { cycleStatus(it); });
   const bRecord = document.createElement('button');
-  bRecord.textContent = '生成学习记录';
-  bRecord.addEventListener('click', function () { gotoRecord(it); });
+  // 这节课已经记过：不再走预填表单，直接打开那条记录；否则进入「记这节课」预填
+  const recorded = it.record_id != null && it.record_id !== '';
+  bRecord.textContent = recorded ? '已记过 · 查看' : '记这节课';
+  bRecord.addEventListener('click', function () {
+    if (recorded) {
+      window.location.href = '/study.html?record_id=' + encodeURIComponent(it.record_id);
+    } else {
+      gotoRecord(it);
+    }
+  });
   const bEdit = document.createElement('button');
   bEdit.textContent = '改';
   bEdit.addEventListener('click', function () { editItem(it); });

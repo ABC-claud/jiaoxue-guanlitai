@@ -13,7 +13,8 @@ const state = {
   scheduleId: null,
   scheduleInstitutionName: null,
   formPhotos: [],
-  studentCombos: null
+  studentCombos: null,
+  records: []
 };
 
 function fmtDate(d) {
@@ -57,7 +58,11 @@ async function api(url, opts) {
     throw new Error('返回不是合法 JSON（HTTP ' + res.status + '）');
   }
   if (!res.ok) {
-    throw new Error(data.error || ('HTTP ' + res.status));
+    const err = new Error(data.error || ('HTTP ' + res.status));
+    // 保留状态码与响应体：409（这节课已有记录）要靠 existing_id 跳到那条记录
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -424,13 +429,14 @@ async function renderRecords() {
   document.getElementById('export-link').href = '/api/study-records/export.png?' + u.qs;
   document.getElementById('export-csv').href = '/api/study-records/export.csv?' + u.qs;
   const records = await api('/api/study-records?' + u.qs);
+  state.records = records;
   const box = document.getElementById('record-list');
   if (!records.length) {
     box.innerHTML = '<div class="hint">本周暂无学习记录。</div>';
     return;
   }
   box.innerHTML = records.map(function (r) {
-    return '<div class="record-card">' +
+    return '<div class="record-card" data-rec-id="' + r.id + '">' +
       '<div class="rc-head">' +
       '<strong>' + escapeHtml(r.course_name || '（未命名课程）') + '</strong>' +
       '<span class="rc-meta">' + escapeHtml(r.date) +
@@ -451,31 +457,7 @@ async function renderRecords() {
 
   Array.prototype.forEach.call(box.querySelectorAll('[data-rec-edit]'), function (b) {
     b.addEventListener('click', function () {
-      const id = Number(b.getAttribute('data-rec-edit'));
-      const r = records.filter(function (x) { return x.id === id; })[0];
-      if (!r) return;
-      state.editingId = id;
-      // 编辑沿用这条记录自己的排课关联；不沿用页面上残留的其它排课 id
-      state.scheduleId = r.schedule_id == null ? null : r.schedule_id;
-      state.scheduleInstitutionName = r.institution_name || null;
-      document.getElementById('sr-date').value = r.date;
-      setFormStudent(r.student_id);
-      document.getElementById('sr-course').value = r.course_name || '';
-      document.getElementById('sr-content').value = r.content || '';
-      document.getElementById('sr-homework').value = r.homework || '';
-      document.getElementById('sr-status').value = HW_STATUSES.indexOf(r.homework_status) >= 0
-        ? r.homework_status : HW_STATUSES[0];
-      clearFormPhotos();
-      state.formPhotos = (r.photos || []).map(function (p) {
-        return { id: p.id, url: p.url };
-      });
-      renderFormPhotos();
-      refreshPhrases();
-      document.getElementById('record-form-title').textContent = '编辑学习记录 #' + id;
-      document.getElementById('sr-save').textContent = '保存修改';
-      document.getElementById('cancel-edit').style.display = '';
-      document.getElementById('sr-course').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      clearMessages();
+      beginEdit(Number(b.getAttribute('data-rec-edit')));
     });
   });
 
@@ -491,6 +473,75 @@ async function renderRecords() {
       } catch (err) { showError(err); }
     });
   });
+}
+
+// 把当前周列表里的某条记录回填到表单（编辑态）。找不到返回 false，不抛错。
+function beginEdit(id) {
+  const r = (state.records || []).filter(function (x) { return x.id === id; })[0];
+  if (!r) return false;
+  state.editingId = id;
+  // 编辑沿用这条记录自己的排课关联；不沿用页面上残留的其它排课 id
+  state.scheduleId = r.schedule_id == null ? null : r.schedule_id;
+  state.scheduleInstitutionName = r.institution_name || null;
+  document.getElementById('sr-date').value = r.date;
+  setFormStudent(r.student_id);
+  document.getElementById('sr-course').value = r.course_name || '';
+  document.getElementById('sr-content').value = r.content || '';
+  document.getElementById('sr-homework').value = r.homework || '';
+  document.getElementById('sr-status').value = HW_STATUSES.indexOf(r.homework_status) >= 0
+    ? r.homework_status : HW_STATUSES[0];
+  clearFormPhotos();
+  state.formPhotos = (r.photos || []).map(function (p) {
+    return { id: p.id, url: p.url };
+  });
+  renderFormPhotos();
+  refreshPhrases();
+  document.getElementById('record-form-title').textContent = '编辑学习记录 #' + id;
+  document.getElementById('sr-save').textContent = '保存修改';
+  document.getElementById('cancel-edit').style.display = '';
+  document.getElementById('sr-course').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  clearMessages();
+  return true;
+}
+
+// 排课卡「已记过 · 查看」带 record_id 过来：定位到那条记录并高亮。
+// 不在当前周就先翻到它所在的那一周；找不到（或请求失败）静默结束，不报错。
+async function focusRequestedRecord() {
+  const id = new URLSearchParams(window.location.search).get('record_id');
+  if (!id || !/^\d+$/.test(id)) return;
+  let card = document.querySelector('.record-card[data-rec-id="' + id + '"]');
+  if (!card) {
+    try {
+      const all = await api('/api/study-records');
+      const hit = all.filter(function (r) { return String(r.id) === String(id); })[0];
+      if (!hit) return;
+      state.weekStart = mondayOf(parseDate(hit.date));
+      await renderRecords();
+      card = document.querySelector('.record-card[data-rec-id="' + id + '"]');
+    } catch (e) {
+      return;
+    }
+  }
+  if (!card) return;
+  card.classList.add('rc-flash');
+  card.style.boxShadow = '0 0 0 3px #f59e0b';
+  card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  setTimeout(function () { card.style.boxShadow = ''; }, 4000);
+}
+
+// 打开某条记录的编辑态：当前周没有就翻到它所在周。返回是否成功。
+async function openRecordEditor(id) {
+  if (beginEdit(Number(id))) return true;
+  try {
+    const all = await api('/api/study-records');
+    const hit = all.filter(function (r) { return String(r.id) === String(id); })[0];
+    if (!hit) return false;
+    state.weekStart = mondayOf(parseDate(hit.date));
+    await renderRecords();
+    return beginEdit(Number(id));
+  } catch (e) {
+    return false;
+  }
 }
 
 function bindEvents() {
@@ -537,7 +588,18 @@ function bindEvents() {
       resetRecordForm();
       await loadBase();
       await renderRecords();
-    } catch (err) { showError(err); }
+    } catch (err) {
+      // 这节课已被记过（例如另一个标签页抢先保存）：切到那条记录的编辑态，
+      // 而不是只弹一行错误让用户自己找。
+      if (err && err.status === 409 && err.data && err.data.existing_id != null) {
+        const existing = err.data.existing_id;
+        const opened = await openRecordEditor(existing);
+        showError(new Error('这节课已有学习记录（#' + existing + '）' +
+          (opened ? '，已切到那条记录的编辑态' : '，请到列表里查看')));
+        return;
+      }
+      showError(err);
+    }
   });
 
   document.getElementById('cancel-edit').addEventListener('click', function () {
@@ -655,6 +717,7 @@ async function init() {
     await loadBase();
     prefillFromSchedule();
     await renderRecords();
+    await focusRequestedRecord();
     focusRecordFormIfAsked();
   } catch (err) { showError(err); }
 }

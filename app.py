@@ -799,10 +799,17 @@ def api_homeroom_candidates_delete():
 
 
 # ---------- 排课增删改查 ----------
-_SCHEDULE_SELECT = '''SELECT s.*, i.name AS institution_name, st.name AS student_name
+# record_id：该节课已生成的学习记录 id（同一排课理论上只应有一条）。
+# 用 LEFT JOIN 子查询取 MAX(id)，排课卡据此显示「已记过 · 查看」；
+# 无记录时为 NULL。所有返回排课行的接口共用这一处 SELECT。
+_SCHEDULE_SELECT = '''SELECT s.*, i.name AS institution_name, st.name AS student_name,
+           rec.record_id AS record_id
     FROM schedule s
     LEFT JOIN institutions i ON i.id = s.institution_id
-    LEFT JOIN students st ON st.id = s.student_id '''
+    LEFT JOIN students st ON st.id = s.student_id
+    LEFT JOIN (SELECT schedule_id, MAX(id) AS record_id FROM study_records
+               WHERE schedule_id IS NOT NULL GROUP BY schedule_id) rec
+           ON rec.schedule_id = s.id '''
 
 # 排课状态：计划=预排待上（默认，不计工资）；完成=已上（计工资）；请假/取消=不占用时段
 SCHEDULE_STATUSES = ('计划', '完成', '请假', '取消')
@@ -1657,6 +1664,15 @@ def api_study_record_create():
         return jsonify({'error': err}), 400
     conn = _conn()
     try:
+        # 同一节课只允许一条学习记录：否则课时与记录条数会重复统计，
+        # 排课卡上也看不出已经记过。编辑同一条走 PUT，不受这里影响。
+        if payload['schedule_id'] is not None:
+            dup = conn.execute(
+                'SELECT MAX(id) AS rid FROM study_records WHERE schedule_id=?',
+                (payload['schedule_id'],)).fetchone()
+            if dup is not None and dup['rid'] is not None:
+                return jsonify({'error': '这节课已有学习记录',
+                                'existing_id': dup['rid']}), 409
         institution_id, institution_name = _resolve_record_institution(
             conn, payload['schedule_id'], payload['student_id'])
         cur = conn.execute(
