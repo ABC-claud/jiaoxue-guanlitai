@@ -292,6 +292,7 @@
       <button id="prev-week">上一周</button>
       <button id="this-week">本周</button>
       <button id="next-week">下一周</button>
+      <button type="button" id="copy-last-week" title="把上一周的课复制到当前周，状态记为「计划」，不直接计入工资">复制上周课表</button>
     </div>
     <div id="week-grid" class="week-grid row-actions"></div>
     <div id="add-lesson" style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
@@ -315,7 +316,7 @@
       </form>
       <div id="form-error" class="form-err"></div>
       <div id="conflict-box" class="conflict-box" hidden></div>
-      <p class="hint">提示：新排课默认「计划」，上完课后改「完成」才计入工资。填了起止时间会按时段自动算课时，并检测同日撞课（计划与完成都占用时段，请假/取消不占用），重叠会被拒绝并在此列出冲突课，可直接点「改这节」。课表卡片「切换状态」按 计划 → 完成 → 请假 → 取消 循环；「改」可改日期/时段/学生/课程/状态/备注；「删」删除该节。</p>
+      <p class="hint">提示：「复制上周课表」把上一周的课搬到当前周，状态重置为「计划」，撞课的课会跳过。新排课默认「计划」，上完课后改「完成」才计入工资。填了起止时间会按时段自动算课时，并检测同日撞课（计划与完成都占用时段，请假/取消不占用），重叠会被拒绝并在此列出冲突课，可直接点「改这节」。课表卡片「切换状态」按 计划 → 完成 → 请假 → 取消 循环；「改」可改日期/时段/学生/课程/状态/备注；「删」删除该节。</p>
     </div>
   </section>
 

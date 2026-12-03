@@ -464,7 +464,39 @@ def schedule_script():
     return send_from_directory(app.root_path, 'schedule.js')
 
 
+@app.route('/classes')
+@app.route('/classes.html')
+def classes_page():
+    return send_from_directory(app.root_path, 'classes.html')
+
+
+@app.route('/classes.js')
+def classes_script():
+    return send_from_directory(app.root_path, 'classes.js')
+
+
 # ---------- 机构（排课配色与工资课时费来源） ----------
+def _sync_inst_default_fee(conn, inst_id, hourly_rate):
+    """机构 hourly_rate 改动时，同步 fee_rules 的机构默认档（hourly 模式）。
+
+    机构页改「课时费」仍走 institutions.hourly_rate，这里把它镜像到 fee_rules
+    默认档，保证工资统计（已改读 fee_rules）能即时反映机构费率变化。
+    仅同步「默认档」（grade IS NULL AND student_id IS NULL）；年级/学生专属档
+    是用户显式配置的，不在这里覆盖。
+    """
+    row = conn.execute(
+        'SELECT id FROM fee_rules WHERE scope=? AND scope_id=? '
+        'AND grade IS NULL AND student_id IS NULL',
+        ('institution', inst_id)).fetchone()
+    if row is None:
+        conn.execute(
+            'INSERT INTO fee_rules(scope,scope_id,student_id,grade,fee_mode,hourly_rate) '
+            'VALUES(?,?,NULL,NULL,?,?)', ('institution', inst_id, 'hourly', hourly_rate))
+    else:
+        conn.execute(
+            'UPDATE fee_rules SET hourly_rate=? WHERE id=?', (hourly_rate, row['id']))
+
+
 @app.route('/api/institutions')
 def api_institutions():
     conn = _conn()
@@ -491,6 +523,7 @@ def api_institution_create():
         cur = conn.execute(
             'INSERT INTO institutions(name,hourly_rate,default_hours) VALUES(?,?,?)',
             (name, rate, default_hours))
+        _sync_inst_default_fee(conn, cur.lastrowid, rate)
         conn.commit()
         row = conn.execute(
             'SELECT id,name,hourly_rate,default_hours FROM institutions WHERE id=?',
@@ -516,6 +549,7 @@ def api_institution_update(iid):
             return jsonify({'error': str(e)}), 400
         conn.execute('UPDATE institutions SET name=?,hourly_rate=?,default_hours=? WHERE id=?',
                      (name, rate, hours, iid))
+        _sync_inst_default_fee(conn, iid, rate)
         conn.commit()
         return jsonify({'id': iid, 'name': name, 'hourly_rate': rate, 'default_hours': hours})
     finally:
@@ -547,6 +581,9 @@ def api_institution_delete(iid):
                                      '请先删除或改挂' % (row['name'], '、'.join(parts)),
                             'references': refs}), 409
         conn.execute('DELETE FROM institutions WHERE id=?', (iid,))
+        # 同步清掉该机构的费率规则：机构没了，这些规则再也命中不到，
+        # 留在 fee_rules 里只会变成「机构#96」这种幽灵行污染费率列表。
+        conn.execute("DELETE FROM fee_rules WHERE scope='institution' AND scope_id=?", (iid,))
         conn.commit()
         return jsonify({'deleted': iid})
     finally:
@@ -1021,6 +1058,52 @@ def api_schedule_list():
         conn.close()
 
 
+@app.route('/api/schedule/copy-week', methods=['POST'])
+def api_schedule_copy_week():
+    """一键把上一周的课复制到目标周。
+
+    只搬课表结构：日期 +7 天，机构/学生/课程/时段/课时/备注照抄；状态一律落
+    「计划」，避免把上周的完成课直接算进本周工资。目标周已有同日时段重叠的课
+    会跳过并计数，不静默覆盖用户已经排好的课。
+    """
+    d = request.get_json(force=True) or {}
+    try:
+        target_start = _req_date(d.get('target_start'), 'target_start')
+    except _BadInput as e:
+        return jsonify({'error': str(e)}), 400
+    target = date.fromisoformat(target_start)
+    source_start = (target - timedelta(days=7)).isoformat()
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            'SELECT * FROM schedule WHERE date>=? AND date<? ORDER BY date,id',
+            (source_start, target_start)).fetchall()
+        copied = 0
+        skipped = 0
+        for row in rows:
+            new_date = (date.fromisoformat(row['date']) + timedelta(days=7)).isoformat()
+            start_time, end_time = row['start_time'], row['end_time']
+            if _conflicting_lessons(conn, new_date, start_time, end_time):
+                skipped += 1
+                continue
+            hours = _hours_from_range(start_time, end_time, row['hours'])
+            conn.execute(
+                '''INSERT INTO schedule(date,institution_id,student_id,course_name,hours,
+                                        status,note,start_time,end_time)
+                   VALUES(?,?,?,?,?,?,?,?,?)''',
+                (new_date, row['institution_id'], row['student_id'], row['course_name'],
+                 hours, '计划', row['note'] or '', start_time, end_time))
+            copied += 1
+        conn.commit()
+        return jsonify({'copied': copied, 'skipped': skipped,
+                        'source_start': source_start,
+                        'source_end': (target - timedelta(days=1)).isoformat(),
+                        'target_start': target_start,
+                        'target_end': (target + timedelta(days=6)).isoformat()}), 201
+    finally:
+        conn.close()
+
+
 @app.route('/api/schedule', methods=['POST'])
 def api_schedule_create():
     d = request.get_json(force=True) or {}
@@ -1171,12 +1254,664 @@ def api_schedule_delete(sid):
         conn.close()
 
 
+# ==================== 计费规则 CRUD ====================
+@app.route('/api/fee-rules')
+def api_fee_rules_list():
+    conn = _conn()
+    try:
+        scope = request.args.get('scope', '').strip()
+        sql = 'SELECT * FROM fee_rules WHERE 1=1'
+        params = []
+        if scope:
+            sql += ' AND scope=?'
+            params.append(scope)
+        if request.args.get('scope_id', '').strip():
+            try:
+                params.append(int(request.args['scope_id']))
+                sql += ' AND scope_id=?'
+            except (TypeError, ValueError):
+                pass
+        sql += ' ORDER BY scope, scope_id, id'
+        return jsonify(_list(conn.execute(sql, params).fetchall()))
+    finally:
+        conn.close()
+
+
+@app.route('/api/fee-rules', methods=['POST'])
+def api_fee_rule_create():
+    d = request.get_json(force=True) or {}
+    payload, err = _fee_rule_payload(d)
+    if err:
+        return jsonify({'error': err}), 400
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            '''INSERT INTO fee_rules(scope,scope_id,student_id,grade,fee_mode,
+               hourly_rate,base_fee,per_head_fee,unit_fee) VALUES(?,?,?,?,?,?,?,?,?)''',
+            (payload['scope'], payload['scope_id'], payload['student_id'],
+             payload['grade'], payload['fee_mode'], payload['hourly_rate'],
+             payload['base_fee'], payload['per_head_fee'], payload['unit_fee']))
+        conn.commit()
+        row = conn.execute('SELECT * FROM fee_rules WHERE id=?', (cur.lastrowid,)).fetchone()
+        return jsonify(dict(row)), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/fee-rules/<int:fid>', methods=['PUT'])
+def api_fee_rule_update(fid):
+    d = request.get_json(force=True) or {}
+    conn = _conn()
+    try:
+        old = conn.execute('SELECT * FROM fee_rules WHERE id=?', (fid,)).fetchone()
+        if old is None:
+            return jsonify({'error': '费率规则不存在'}), 404
+        payload, err = _fee_rule_payload(d, old)
+        if err:
+            return jsonify({'error': err}), 400
+        conn.execute(
+            '''UPDATE fee_rules SET scope=?,scope_id=?,student_id=?,grade=?,fee_mode=?,
+               hourly_rate=?,base_fee=?,per_head_fee=?,unit_fee=? WHERE id=?''',
+            (payload['scope'], payload['scope_id'], payload['student_id'],
+             payload['grade'], payload['fee_mode'], payload['hourly_rate'],
+             payload['base_fee'], payload['per_head_fee'], payload['unit_fee'], fid))
+        conn.commit()
+        row = conn.execute('SELECT * FROM fee_rules WHERE id=?', (fid,)).fetchone()
+        return jsonify(dict(row))
+    finally:
+        conn.close()
+
+
+@app.route('/api/fee-rules/<int:fid>', methods=['DELETE'])
+def api_fee_rule_delete(fid):
+    conn = _conn()
+    try:
+        cur = conn.execute('DELETE FROM fee_rules WHERE id=?', (fid,))
+        if cur.rowcount == 0:
+            return jsonify({'error': '费率规则不存在'}), 404
+        conn.commit()
+        return jsonify({'deleted': fid})
+    finally:
+        conn.close()
+
+
+# ==================== 固定班级（class_groups / class_rosters） ====================
+@app.route('/api/class-groups')
+def api_class_groups_list():
+    conn = _conn()
+    try:
+        rows = conn.execute('''
+            SELECT g.*, i.name AS institution_name,
+                   (SELECT COUNT(*) FROM class_rosters r
+                    WHERE r.class_id=g.id AND r.left_at IS NULL) AS member_count
+            FROM class_groups g
+            LEFT JOIN institutions i ON i.id=g.institution_id
+            ORDER BY g.id''').fetchall()
+        return jsonify(_list(rows))
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-groups', methods=['POST'])
+def api_class_group_create():
+    d = request.get_json(force=True) or {}
+    name = str(d.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': '班级名称必填'}), 400
+    try:
+        inst_id = _req_int(d.get('institution_id'), 'institution_id')
+    except _BadInput as e:
+        return jsonify({'error': str(e)}), 400
+    conn = _conn()
+    try:
+        if conn.execute('SELECT 1 FROM institutions WHERE id=?', (inst_id,)).fetchone() is None:
+            return jsonify({'error': '机构不存在'}), 400
+        cur = conn.execute(
+            'INSERT INTO class_groups(name,institution_id,fee_rule_id) VALUES(?,?,NULL)',
+            (name, inst_id))
+        conn.commit()
+        row = conn.execute('SELECT * FROM class_groups WHERE id=?', (cur.lastrowid,)).fetchone()
+        return jsonify(dict(row)), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-groups/<int:gid>', methods=['PUT'])
+def api_class_group_update(gid):
+    d = request.get_json(force=True) or {}
+    conn = _conn()
+    try:
+        old = conn.execute('SELECT * FROM class_groups WHERE id=?', (gid,)).fetchone()
+        if old is None:
+            return jsonify({'error': '班级不存在'}), 404
+        name = str(d.get('name', old['name']) or '').strip()
+        if not name:
+            return jsonify({'error': '班级名称必填'}), 400
+        inst_id = old['institution_id']
+        if 'institution_id' in d:
+            try:
+                inst_id = _req_int(d.get('institution_id'), 'institution_id')
+            except _BadInput as e:
+                return jsonify({'error': str(e)}), 400
+        fee_rule_id = old['fee_rule_id']
+        if 'fee_rule_id' in d:
+            raw = d.get('fee_rule_id')
+            fee_rule_id = int(raw) if raw not in (None, '') else None
+        conn.execute('UPDATE class_groups SET name=?,institution_id=?,fee_rule_id=? WHERE id=?',
+                     (name, inst_id, fee_rule_id, gid))
+        conn.commit()
+        row = conn.execute('SELECT * FROM class_groups WHERE id=?', (gid,)).fetchone()
+        return jsonify(dict(row))
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-groups/<int:gid>', methods=['DELETE'])
+def api_class_group_delete(gid):
+    conn = _conn()
+    try:
+        if conn.execute('SELECT 1 FROM class_groups WHERE id=?', (gid,)).fetchone() is None:
+            return jsonify({'error': '班级不存在'}), 404
+        # 只拦「在班」成员：已退出（left_at 非空）的行是历史留痕，不该挡住删班级
+        n = conn.execute(
+            'SELECT COUNT(*) FROM class_rosters WHERE class_id=? AND left_at IS NULL',
+            (gid,)).fetchone()[0]
+        if n:
+            return jsonify({'error': '班级还有 %d 名在班成员，请先移除' % n}), 409
+        conn.execute('DELETE FROM class_rosters WHERE class_id=?', (gid,))
+        conn.execute('DELETE FROM class_groups WHERE id=?', (gid,))
+        conn.commit()
+        return jsonify({'deleted': gid})
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-groups/<int:gid>/students')
+def api_class_group_students(gid):
+    conn = _conn()
+    try:
+        rows = conn.execute('''
+            SELECT r.id AS roster_id, r.student_id, r.joined_at, r.left_at, st.name
+            FROM class_rosters r
+            LEFT JOIN students st ON st.id=r.student_id
+            WHERE r.class_id=? ORDER BY r.joined_at, r.id''', (gid,)).fetchall()
+        return jsonify(_list(rows))
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-groups/<int:gid>/students', methods=['POST'])
+def api_class_group_add_student(gid):
+    d = request.get_json(force=True) or {}
+    conn = _conn()
+    try:
+        if conn.execute('SELECT 1 FROM class_groups WHERE id=?', (gid,)).fetchone() is None:
+            return jsonify({'error': '班级不存在'}), 404
+        try:
+            sid = _req_int(d.get('student_id'), 'student_id')
+        except _BadInput as e:
+            return jsonify({'error': str(e)}), 400
+        if conn.execute('SELECT 1 FROM students WHERE id=?', (sid,)).fetchone() is None:
+            return jsonify({'error': '学生不存在'}), 400
+        # 已在班且未退出的，不重复加入
+        dup = conn.execute(
+            'SELECT id FROM class_rosters WHERE class_id=? AND student_id=? AND left_at IS NULL',
+            (gid, sid)).fetchone()
+        if dup:
+            return jsonify({'error': '该学生已在班'}), 409
+        joined = d.get('joined_at') or date.today().isoformat()
+        cur = conn.execute(
+            'INSERT INTO class_rosters(class_id,student_id,joined_at,left_at) VALUES(?,?,?,NULL)',
+            (gid, sid, joined))
+        conn.commit()
+        row = conn.execute('SELECT * FROM class_rosters WHERE id=?', (cur.lastrowid,)).fetchone()
+        return jsonify(dict(row)), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-groups/<int:gid>/students/<int:sid>', methods=['DELETE'])
+def api_class_group_remove_student(gid, sid):
+    """学生退出：写 left_at，不物理删行，历史工资可回算。"""
+    conn = _conn()
+    try:
+        row = conn.execute(
+            'SELECT id FROM class_rosters WHERE class_id=? AND student_id=? AND left_at IS NULL',
+            (gid, sid)).fetchone()
+        if row is None:
+            return jsonify({'error': '该学生不在班（或已退出）'}), 404
+        conn.execute('UPDATE class_rosters SET left_at=? WHERE id=?',
+                     (date.today().isoformat(), row['id']))
+        conn.commit()
+        return jsonify({'roster_id': row['id'], 'left_at': date.today().isoformat()})
+    finally:
+        conn.close()
+
+
+# ==================== 班课课次（class_sessions / session_students） ====================
+_SESSION_SELECT = '''
+    SELECT cs.*, i.name AS institution_name, g.name AS class_name,
+           (SELECT COUNT(*) FROM session_students ss
+            WHERE ss.session_id=cs.id AND ss.status NOT IN ('请假','取消')) AS head_count
+    FROM class_sessions cs
+    LEFT JOIN institutions i ON i.id=cs.institution_id
+    LEFT JOIN class_groups g ON g.id=cs.class_id '''
+
+
+def _session_students(conn, session_id):
+    """课次成员 + 该生本节课的学习记录（若有）。
+
+    record_id / homework / homework_status 来自 study_records，按 (session_id, student_id)
+    取最新一条——同一课次同一学生只允许一条记录（由批量写接口的幂等保证），取 MAX(id)
+    是为防御手工改过 session_id 的历史脏数据，不至于一个学生挂两条而重复渲染。
+    """
+    return _list(conn.execute('''
+        SELECT ss.*, st.name AS student_name,
+               sr.id AS record_id, sr.homework AS homework,
+               sr.homework_status AS homework_status
+        FROM session_students ss
+        LEFT JOIN students st ON st.id=ss.student_id
+        LEFT JOIN study_records sr ON sr.id = (
+            SELECT MAX(x.id) FROM study_records x
+            WHERE x.session_id=ss.session_id AND x.student_id=ss.student_id)
+        WHERE ss.session_id=? ORDER BY ss.id''', (session_id,)).fetchall())
+
+
+@app.route('/api/class-sessions')
+def api_class_sessions_list():
+    conn = _conn()
+    try:
+        start = request.args.get('start')
+        end = request.args.get('end')
+        sql = _SESSION_SELECT + ' WHERE 1=1'
+        params = []
+        if start:
+            sql += ' AND cs.date>=?'
+            params.append(start)
+        if end:
+            sql += ' AND cs.date<=?'
+            params.append(end)
+        sql += ' ORDER BY cs.date, cs.id'
+        rows = _list(conn.execute(sql, params).fetchall())
+        for r in rows:
+            r['students'] = _session_students(conn, r['id'])
+        return jsonify(rows)
+    finally:
+        conn.close()
+
+
+@app.route('/api/month-overview')
+def api_month_overview():
+    """月度总览：把 1v1（schedule）与班课（class_sessions）合并成一份「月度课表」。
+
+    为什么必须合并：1v1 走 schedule 表、班课走 class_sessions 表，只查其中一张
+    得到的都只是「半个月」的收入。这里两张表取并集，逐课次给出：课时、到场/请假、
+    记录覆盖、作业分布、按当前费率回算的工资。
+
+    口径说明（不藏）：
+      - 工资一律「按当前 fee_rules 回算」，class_sessions 没存费率快照，
+        改费率后历史月份的金额会跟着变——量的是账本现值，不是当时冻结值。
+      - 只有 status='完成' 的课次计入工资与到场人次；'计划' 只进课表与「待确认」。
+      - 1v1 的学习记录按 schedule_id 关联；无 schedule_id 的手工记录按
+        (date, student_id) 兜底匹配，避免「明明写过却显示未写」。
+    """
+    today = date.today()
+    first = today.replace(day=1)
+    nxt = date(first.year + (1 if first.month == 12 else 0),
+               1 if first.month == 12 else first.month + 1, 1)
+    try:
+        start = _req_date(request.args.get('start') or first.isoformat())
+        end = _req_date(request.args.get('end') or (nxt - timedelta(days=1)).isoformat())
+    except _BadInput as e:
+        return jsonify({'error': str(e)}), 400
+    if start > end:
+        return jsonify({'error': 'start 不能晚于 end'}), 400
+
+    def opt_int(name):
+        raw = request.args.get(name)
+        if raw in (None, ''):
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    inst_filter = opt_int('institution_id')
+    stu_filter = opt_int('student_id')
+
+    conn = _conn()
+    try:
+        inst_names = {r['id']: r['name'] for r in
+                      conn.execute('SELECT id, name FROM institutions').fetchall()}
+
+        # 学习记录一次性取出：1v1（session_id IS NULL）既要按 schedule_id 又要按
+        # (date, student_id) 兜底，所以整段取出后在内存里建两张索引。
+        rec_rows = conn.execute(
+            '''SELECT id, schedule_id, session_id, date, student_id, homework_status
+               FROM study_records WHERE date>=? AND date<=?''',
+            (start, end)).fetchall()
+        rec_by_sched = {}
+        rec_by_ds = {}
+        rec_by_session_stu = {}
+        for r in rec_rows:
+            if r['session_id'] is not None:
+                rec_by_session_stu[(r['session_id'], r['student_id'])] = r
+            elif r['schedule_id'] is not None:
+                rec_by_sched[r['schedule_id']] = r
+            else:
+                rec_by_ds[(r['student_id'], r['date'])] = r
+
+        items = []
+        hw_bucket = {'全部完成': 0, '部分完成': 0, '没有写': 0, '今日布置': 0, '未写': 0}
+
+        def fee_of(inst_id, student_id, hours, head_count, kind='one'):
+            if inst_id == SELF_RECRUIT_INSTITUTION_ID:
+                rate = float(_self_recruit_rate(conn))
+                return {'amount': round(float(hours or 0) * rate, 2),
+                        'formula': '自招 %.1f小时 × %.0f元/时' % (float(hours or 0), rate),
+                        'configured': True}
+            rule = _resolve_fee_rule(conn, 'institution', inst_id, student_id=student_id)
+            amount, formula = _calc_fee(rule, hours or 0, head_count)
+            out = {'amount': amount, 'formula': formula, 'configured': amount is not None}
+            # 班课落到 hourly 档 = 人头没进计算，钱会少。这里显式标出，不静默算错。
+            if (kind == 'class' and rule is not None and rule['fee_mode'] == 'hourly'
+                    and (head_count or 0) > 1):
+                out['warning'] = '班课命中了按小时费率，%d 个人头没进计算' % head_count
+            return out
+
+        # ---------- 1v1（schedule） ----------
+        sql = ('''SELECT s.id, s.date, s.institution_id, s.student_id, s.course_name,
+                         s.hours, s.status, s.start_time, s.end_time, s.note,
+                         i.name AS institution_name, st.name AS student_name
+                  FROM schedule s
+                  LEFT JOIN institutions i ON i.id=s.institution_id
+                  LEFT JOIN students st ON st.id=s.student_id
+                  WHERE s.date>=? AND s.date<=?''')
+        params = [start, end]
+        if inst_filter is not None:
+            sql += ' AND s.institution_id=?'
+            params.append(inst_filter)
+        if stu_filter is not None:
+            sql += ' AND s.student_id=?'
+            params.append(stu_filter)
+        sql += ' ORDER BY s.date, s.id'
+        for r in conn.execute(sql, params).fetchall():
+            rec = rec_by_sched.get(r['id']) or rec_by_ds.get((r['student_id'], r['date']))
+            hw = (rec['homework_status'] if rec else '未写')
+            # 只有上完的课才进作业漏斗：计划/请假/取消的课不该算「待跟进作业」
+            if r['status'] == '完成':
+                hw_bucket[hw if hw in hw_bucket else '未写'] += 1
+            inst_name = (SELF_RECRUIT_INST_NAME if r['institution_id'] == SELF_RECRUIT_INSTITUTION_ID
+                         else (r['institution_name'] or '机构#%s' % r['institution_id']))
+            items.append({
+                'kind': 'one', 'id': r['id'], 'date': r['date'],
+                'course_name': r['course_name'] or '', 'hours': r['hours'] or 0,
+                'status': r['status'], 'start_time': r['start_time'], 'end_time': r['end_time'],
+                'institution_id': r['institution_id'], 'institution_name': inst_name,
+                'class_name': '', 'head_count': 1 if r['status'] == '完成' else 0,
+                'absent_count': 1 if r['status'] in ('请假', '取消') else 0,
+                'members': [{
+                    'student_id': r['student_id'], 'student_name': r['student_name'] or '（未知学生）',
+                    'status': '到场' if r['status'] == '完成' else r['status'],
+                    'record_id': rec['id'] if rec else None,
+                    'homework_status': hw,
+                }],
+                'record_written': 1 if (rec and r['status'] == '完成') else 0,
+                'record_total': 1 if r['status'] == '完成' else 0,
+                'fee': fee_of(r['institution_id'], r['student_id'], r['hours'], 1),
+            })
+
+        # ---------- 班课（class_sessions + session_students） ----------
+        csql = _SESSION_SELECT + ' WHERE cs.date>=? AND cs.date<=?'
+        cparams = [start, end]
+        if inst_filter is not None:
+            csql += ' AND cs.institution_id=?'
+            cparams.append(inst_filter)
+        csql += ' ORDER BY cs.date, cs.id'
+        for r in conn.execute(csql, cparams).fetchall():
+            members = _session_students(conn, r['id'])
+            if stu_filter is not None:
+                members = [m for m in members if m['student_id'] == stu_filter]
+                if not members:
+                    continue
+            for m in members:
+                if m['status'] in ('请假', '取消'):
+                    continue
+                rec = rec_by_session_stu.get((r['id'], m['student_id']))
+                # _session_students 已按 MAX(id) 带出 record；这里以索引为准做交叉校验
+                hw = (rec['homework_status'] if rec else (m.get('homework_status') or '未写'))
+                m['homework_status'] = hw
+                if r['status'] == '完成':
+                    hw_bucket[hw if hw in hw_bucket else '未写'] += 1
+            attended = [m for m in members if m['status'] not in ('请假', '取消')]
+            absent = [m for m in members if m['status'] in ('请假', '取消')]
+            written = (len([m for m in members if m.get('record_id') or
+                            rec_by_session_stu.get((r['id'], m['student_id']))])
+                       if r['status'] == '完成' else 0)
+            items.append({
+                'kind': 'class', 'id': r['id'], 'date': r['date'],
+                'course_name': r['course_name'] or '', 'hours': r['hours'] or 0,
+                'status': r['status'], 'start_time': r['start_time'], 'end_time': r['end_time'],
+                'institution_id': r['institution_id'],
+                'institution_name': (SELF_RECRUIT_INST_NAME
+                                     if r['institution_id'] == SELF_RECRUIT_INSTITUTION_ID
+                                     else (r['institution_name'] or '机构#%s' % r['institution_id'])),
+                'class_name': r['class_name'] or '',
+                'head_count': len(attended) if r['status'] == '完成' else 0,
+                'absent_count': len(absent),
+                'members': members,
+                'record_written': written,
+                'record_total': len(attended) if r['status'] == '完成' else 0,
+                'fee': fee_of(r['institution_id'],
+                              members[0]['student_id'] if len(members) == 1 else None,
+                              r['hours'], len(attended), kind='class'),
+            })
+
+        items.sort(key=lambda x: (x['date'], x['kind'], x['id']))
+
+        done = [i for i in items if i['status'] == '完成']
+        summary = {
+            'sessions': len(items),
+            'class_count': len([i for i in items if i['kind'] == 'class']),
+            'one_count': len([i for i in items if i['kind'] == 'one']),
+            'hours_all': round(sum(i['hours'] for i in items), 2),
+            'hours_done': round(sum(i['hours'] for i in done), 2),
+            'attended_person_times': sum(i['head_count'] for i in done),
+            'absent_person_times': sum(i['absent_count'] for i in done),
+            'record_written': sum(i['record_written'] for i in done),
+            'record_expected': sum(i['record_total'] for i in done),
+            'salary_done': round(sum((i['fee']['amount'] or 0) for i in done
+                                     if i['fee']['configured']), 2),
+            'fee_missing': len([i for i in done if not i['fee']['configured']]),
+            'fee_mode_warning': len([i for i in done if i['fee'].get('warning')]),
+            'hw': hw_bucket,
+            'missing_records': [{'kind': i['kind'], 'id': i['id'], 'date': i['date'],
+                                 'course_name': i['course_name']}
+                                for i in done if i['record_written'] == 0],
+            'pending_past': [{'kind': i['kind'], 'id': i['id'], 'date': i['date'],
+                              'course_name': i['course_name']}
+                             for i in items if i['status'] == '计划' and i['date'] < today.isoformat()],
+        }
+        return jsonify({'range': [start, end], 'summary': summary,
+                        'institutions': [{'id': k, 'name': v} for k, v in inst_names.items()],
+                        'items': items})
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-sessions', methods=['POST'])
+def api_class_session_create():
+    d = request.get_json(force=True) or {}
+    try:
+        sdate = _req_date(d.get('date'))
+        hours = _req_number(d.get('hours', 2), 'hours', minimum=0)
+        start_time, end_time = _req_time_range(d)
+        hours = _hours_from_range(start_time, end_time, hours)
+        inst_id = _req_int(d.get('institution_id'), 'institution_id')
+    except _BadInput as e:
+        return jsonify({'error': str(e)}), 400
+    conn = _conn()
+    try:
+        if conn.execute('SELECT 1 FROM institutions WHERE id=?', (inst_id,)).fetchone() is None:
+            return jsonify({'error': '机构不存在'}), 400
+        class_id = d.get('class_id')
+        if class_id not in (None, ''):
+            try:
+                class_id = int(class_id)
+            except (TypeError, ValueError):
+                return jsonify({'error': 'class_id 必须是整数'}), 400
+            if conn.execute('SELECT 1 FROM class_groups WHERE id=?', (class_id,)).fetchone() is None:
+                return jsonify({'error': '班级不存在'}), 400
+        else:
+            class_id = None
+        # 学生名单：来自请求显式 student_ids，或班级活跃成员自动带出
+        raw_ids = d.get('student_ids')
+        if raw_ids is not None:
+            student_ids = []
+            for v in raw_ids:
+                try:
+                    student_ids.append(int(v))
+                except (TypeError, ValueError):
+                    return jsonify({'error': 'student_ids 含非法整数'}), 400
+        elif class_id is not None:
+            rows = conn.execute(
+                'SELECT student_id FROM class_rosters WHERE class_id=? AND left_at IS NULL '
+                'ORDER BY joined_at, id', (class_id,)).fetchall()
+            student_ids = [r['student_id'] for r in rows]
+        else:
+            student_ids = []
+        if not student_ids:
+            return jsonify({'error': '课次至少需要 1 名学生（选班级或传 student_ids）'}), 400
+        fee_rule_id = d.get('fee_rule_id')
+        if fee_rule_id in (None, ''):
+            fee_rule_id = None
+        else:
+            try:
+                fee_rule_id = int(fee_rule_id)
+            except (TypeError, ValueError):
+                return jsonify({'error': 'fee_rule_id 必须是整数'}), 400
+        status = d.get('status', '完成')
+        if status not in SCHEDULE_STATUSES:
+            return jsonify({'error': _STATUS_HINT}), 400
+        cur = conn.execute(
+            '''INSERT INTO class_sessions(date,institution_id,class_id,course_name,
+               fee_rule_id,hours,start_time,end_time,status,note) VALUES(?,?,?,?,?,?,?,?,?,?)''',
+            (sdate, inst_id, class_id, d.get('course_name', ''), fee_rule_id, hours,
+             start_time, end_time, status, d.get('note', '')))
+        for sid in student_ids:
+            conn.execute(
+                'INSERT INTO session_students(session_id,student_id,status) VALUES(?,?,?)',
+                (cur.lastrowid, sid, '完成'))
+        conn.commit()
+        row = conn.execute(_SESSION_SELECT + ' WHERE cs.id=?', (cur.lastrowid,)).fetchone()
+        out = dict(row)
+        out['students'] = _session_students(conn, cur.lastrowid)
+        return jsonify(out), 201
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-sessions/<int:cid>/students/<int:std_id>', methods=['PATCH'])
+def api_class_session_student_status(cid, std_id):
+    """课后补录：标记单个学生本课次的状态（默认都来，只标请假/取消）。"""
+    d = request.get_json(force=True) or {}
+    status = d.get('status')
+    if status not in SCHEDULE_STATUSES:
+        return jsonify({'error': _STATUS_HINT}), 400
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            'UPDATE session_students SET status=? WHERE session_id=? AND student_id=?',
+            (status, cid, std_id))
+        if cur.rowcount == 0:
+            return jsonify({'error': '该课次下无此学生'}), 404
+        conn.commit()
+        return jsonify({'session_id': cid, 'student_id': std_id, 'status': status})
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-sessions/<int:cid>', methods=['DELETE'])
+def api_class_session_delete(cid):
+    conn = _conn()
+    try:
+        cur = conn.execute('DELETE FROM class_sessions WHERE id=?', (cid,))
+        if cur.rowcount == 0:
+            return jsonify({'error': '课次不存在'}), 404
+        conn.execute('DELETE FROM session_students WHERE session_id=?', (cid,))
+        # 学习记录是真实教学数据，不随课次删除；但必须断开指向已删课次的关联，
+        # 否则留下 session_id 悬空的行（记录覆盖率/统计再也对不上）。
+        detached = conn.execute(
+            'UPDATE study_records SET session_id=NULL WHERE session_id=?', (cid,)).rowcount
+        conn.commit()
+        return jsonify({'deleted': cid, 'detached_records': detached})
+    finally:
+        conn.close()
+
+
+@app.route('/api/class-sessions/<int:cid>/study-records', methods=['POST'])
+def api_class_session_study_records(cid):
+    """班课写学习记录：内容写一次，按到场学生拆成 N 条。
+
+    需求 2（内容一致、作业不同）的落点：学习内容（content）对班课全员一致，
+    写一次；作业（homework / homework_status）各人各填，走既有 PUT /api/study-records/<id>。
+    到场 = session_students 里 status NOT IN ('请假','取消')；已为该课次写过记录的学生跳过（幂等）。
+    """
+    d = request.get_json(force=True) or {}
+    content = str(d.get('content') or '').strip()
+    homework = str(d.get('homework') or '')
+    conn = _conn()
+    try:
+        sess = conn.execute(
+            'SELECT cs.*, i.name AS institution_name FROM class_sessions cs '
+            'LEFT JOIN institutions i ON i.id=cs.institution_id WHERE cs.id=?', (cid,)).fetchone()
+        if sess is None:
+            return jsonify({'error': '课次不存在'}), 404
+        members = conn.execute(
+            'SELECT ss.student_id, st.name AS student_name, st.type AS stype '
+            'FROM session_students ss LEFT JOIN students st ON st.id=ss.student_id '
+            'WHERE ss.session_id=? AND ss.status NOT IN (\'请假\',\'取消\') '
+            'ORDER BY ss.id', (cid,)).fetchall()
+        created = []
+        skipped = []
+        for m in members:
+            # 幂等：该学生已为这个课次写过记录则跳过，不重复拆条。
+            dup = conn.execute(
+                'SELECT id FROM study_records WHERE session_id=? AND student_id=?',
+                (cid, m['student_id'])).fetchone()
+            if dup is not None:
+                skipped.append({'student_id': m['student_id'],
+                                'student_name': m['student_name'],
+                                'existing_id': dup['id']})
+                continue
+            cur = conn.execute(
+                '''INSERT INTO study_records(schedule_id,date,student_id,course_name,
+                   content,homework,homework_status,institution_id,institution_name,session_id)
+                   VALUES(NULL,?,?,?,?,?,?,?,?,?)''',
+                (sess['date'], m['student_id'], sess['course_name'],
+                 content, homework, '今日布置',
+                 sess['institution_id'], sess['institution_name'], cid))
+            created.append({'record_id': cur.lastrowid,
+                            'student_id': m['student_id'],
+                            'student_name': m['student_name']})
+        conn.commit()
+        return jsonify({'session_id': cid,
+                        'course_name': sess['course_name'],
+                        'created': created, 'skipped': skipped,
+                        'created_count': len(created)}), 201
+    finally:
+        conn.close()
+
+
 # ---------- 工资统计：仅 status='完成' 计入课时与工资 ----------
 def _salary_summary_data(conn, window, year, month):
     """工资汇总口径（路由与首页共用）。
 
-    仅「完成」的课计入课时与工资；机构课按机构课时费，自招课（institution_id=0）
-    按自招统一费率单独成行，避免漏在机构汇总之外。
+    仅「完成」的课计入课时与工资。计费统一走 fee_rules 三级命中（学生专属 >
+    年级 > 机构默认）：
+      - 机构 1v1（schedule 表，单人）按 hourly 定价；
+      - 机构班课（class_sessions 表，多人）按到场人数套 per_class/per_head；
+      - 自招课（institution_id=0）按自招统一费率单独成行。
     """
     if window == 'month':
         start = '%04d-%02d-01' % (year, month)
@@ -1188,26 +1923,69 @@ def _salary_summary_data(conn, window, year, month):
         end = '%04d-01-01' % (year + 1)
         period = '%04d' % year
 
-    rows = conn.execute('''
-        SELECT i.id AS institution_id, i.name, i.hourly_rate,
-               COALESCE(SUM(CASE WHEN s.status='完成' THEN s.hours ELSE 0 END),0) AS hours,
-               COALESCE(SUM(CASE WHEN s.status='完成' THEN 1 ELSE 0 END),0) AS completed_count
-        FROM institutions i
-        LEFT JOIN schedule s ON s.institution_id=i.id AND s.institution_id<>0
-             AND s.date>=? AND s.date<?
-        GROUP BY i.id ORDER BY i.id''', (start, end)).fetchall()
-    items = []
-    total_hours = 0.0
-    total_salary = 0.0
-    for r in rows:
-        hours = round(float(r['hours']), 2)
-        rate = float(r['hourly_rate'])
-        salary = round(hours * rate, 2)
-        items.append({'institution_id': r['institution_id'], 'name': r['name'],
-                      'hourly_rate': rate, 'hours': hours,
-                      'completed_count': int(r['completed_count']), 'salary': salary})
-        total_hours = round(total_hours + hours, 2)
-        total_salary = round(total_salary + salary, 2)
+    # 按机构累加：先建桶
+    inst_rows = conn.execute(
+        'SELECT id, name FROM institutions ORDER BY id').fetchall()
+    by_inst = {r['id']: {'institution_id': r['id'], 'name': r['name'],
+                         'hours': 0.0, 'completed_count': 0, 'salary': 0.0,
+                         'hourly_rate': 0.0}
+               for r in inst_rows}
+    # hourly_rate 展示用：取该机构默认档时薪（1v1 主口径），班课混入不影响工资本身
+    for r in conn.execute(
+            'SELECT scope_id, hourly_rate FROM fee_rules WHERE scope=? '
+            'AND grade IS NULL AND student_id IS NULL',
+            ('institution',)).fetchall():
+        if r['scope_id'] in by_inst and r['hourly_rate'] is not None:
+            by_inst[r['scope_id']]['hourly_rate'] = round(float(r['hourly_rate']), 2)
+
+    # 1) 机构 1v1（schedule 表）：每小时按学生→年级→机构命中费率
+    sched = conn.execute('''
+        SELECT s.id, s.institution_id, s.student_id, s.hours, s.status
+        FROM schedule s
+        WHERE s.institution_id<>0 AND s.institution_id IS NOT NULL
+          AND s.status='完成' AND s.date>=? AND s.date<?''', (start, end)).fetchall()
+    for s in sched:
+        rule = _resolve_fee_rule(conn, 'institution', s['institution_id'],
+                                 student_id=s['student_id'])
+        amount, _ = _calc_fee(rule, s['hours'] or 0, 1)
+        if amount is None:
+            amount = 0.0
+        if s['institution_id'] in by_inst:
+            b = by_inst[s['institution_id']]
+            b['hours'] = round(b['hours'] + (s['hours'] or 0), 2)
+            b['completed_count'] += 1
+            b['salary'] = round(b['salary'] + amount, 2)
+
+    # 2) 机构班课（class_sessions 表）：按到场人数套 per_class/per_head
+    csess = conn.execute('''
+        SELECT cs.id, cs.institution_id, cs.hours, cs.fee_rule_id, cs.status
+        FROM class_sessions cs
+        WHERE cs.institution_id<>0 AND cs.institution_id IS NOT NULL
+          AND cs.status='完成' AND cs.date>=? AND cs.date<?''', (start, end)).fetchall()
+    for c in csess:
+        head_count = conn.execute(
+            "SELECT COUNT(*) FROM session_students WHERE session_id=? "
+            "AND status NOT IN ('请假','取消')", (c['id'],)).fetchone()[0]
+        rule = None
+        if c['fee_rule_id'] is not None:
+            rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
+                                (c['fee_rule_id'],)).fetchone()
+        if rule is None:
+            rule = _resolve_fee_rule(conn, 'institution', c['institution_id'])
+        amount, _ = _calc_fee(rule, c['hours'] or 0, head_count)
+        if amount is None:
+            amount = 0.0
+        if c['institution_id'] in by_inst:
+            b = by_inst[c['institution_id']]
+            b['hours'] = round(b['hours'] + (c['hours'] or 0), 2)
+            b['completed_count'] += 1
+            b['salary'] = round(b['salary'] + amount, 2)
+
+    items = [by_inst[i] for i in sorted(by_inst)]
+    total_hours = round(sum(it['hours'] for it in items), 2)
+    total_salary = round(sum(it['salary'] for it in items), 2)
+
+    # 自招课：仍按 schedule 表（自招 1v1 按学生级费率，保持原口径）。
     sr = conn.execute('''
         SELECT COALESCE(SUM(s.hours),0) AS hours,
                COUNT(*) AS completed_count
@@ -2411,6 +3189,111 @@ def _resolve_institution_for_student(conn, student_id, inst_raw):
     if conn.execute('SELECT 1 FROM institutions WHERE id=?', (inst_id,)).fetchone() is None:
         return None, '机构不存在'
     return inst_id, None
+
+
+# ==================== 计费规则：三级命中（学生专属 > 年级 > 机构默认） ====================
+FEE_SCOPES = ('institution', 'self_recruit', 'tuoke')
+FEE_MODES = ('hourly', 'per_class', 'per_head')
+_FEE_MODE_HINT = 'fee_mode 只能是 hourly/per_class/per_head'
+
+
+def _fee_rule_payload(d, row=None):
+    """解析费率规则字段；返回 (payload, error)。"""
+    def pick(key, default=None):
+        if key in d:
+            return d[key]
+        if row is not None:
+            return row[key]
+        return default
+
+    scope = str(pick('scope', 'institution') or '').strip()
+    if scope not in FEE_SCOPES:
+        return None, 'scope 只能是 institution/self_recruit/tuoke'
+    try:
+        scope_id = int(pick('scope_id', 0) or 0)
+    except (TypeError, ValueError):
+        return None, 'scope_id 必须是整数'
+    if scope_id < 0:
+        return None, 'scope_id 不能为负'
+    # 学生与年级至少留一个空即可（允许两者都空=机构默认档，但两者都填也合法：
+    # 学生专属价优先，grade 仅作冗余说明，不参与命中）。
+    raw_sid = pick('student_id')
+    try:
+        student_id = int(raw_sid) if raw_sid not in (None, '') else None
+    except (TypeError, ValueError):
+        return None, 'student_id 必须是整数'
+    grade = str(pick('grade') or '').strip() or None
+    fee_mode = str(pick('fee_mode', 'hourly') or '').strip()
+    if fee_mode not in FEE_MODES:
+        return None, _FEE_MODE_HINT
+
+    fields = {}
+    for key in ('hourly_rate', 'base_fee', 'per_head_fee', 'unit_fee'):
+        raw = pick(key)
+        if raw in (None, ''):
+            fields[key] = None
+            continue
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return None, key + ' 必须是数字'
+        if v != v or v in (float('inf'), float('-inf')):
+            return None, key + ' 必须是数字'
+        if v < 0:
+            return None, key + ' 不能为负'
+        fields[key] = v
+
+    return {'scope': scope, 'scope_id': scope_id, 'student_id': student_id,
+            'grade': grade, 'fee_mode': fee_mode, **fields}, None
+
+
+def _resolve_fee_rule(conn, scope, scope_id, student_id=None, grade=None):
+    """三级命中费率规则：学生专属 > 年级 > 机构默认。
+
+    返回 sqlite3.Row 或 None（未命中则返回 None，调用方自行兜底）。
+    """
+    if student_id is not None:
+        row = conn.execute(
+            'SELECT * FROM fee_rules WHERE scope=? AND scope_id=? '
+            'AND student_id=? ORDER BY id LIMIT 1',
+            (scope, scope_id, student_id)).fetchone()
+        if row is not None:
+            return row
+    if grade:
+        row = conn.execute(
+            'SELECT * FROM fee_rules WHERE scope=? AND scope_id=? '
+            'AND student_id IS NULL AND grade=? ORDER BY id LIMIT 1',
+            (scope, scope_id, grade)).fetchone()
+        if row is not None:
+            return row
+    row = conn.execute(
+        'SELECT * FROM fee_rules WHERE scope=? AND scope_id=? '
+        'AND student_id IS NULL AND grade IS NULL ORDER BY id LIMIT 1',
+        (scope, scope_id)).fetchone()
+    return row
+
+
+def _calc_fee(rule, hours, head_count):
+    """按费率规则算工资。返回 (金额, 公式说明) 或 (None, 原因)。
+
+    rule 可为 None（未命中费率）；hours=课时；head_count=到场人数。
+    """
+    if rule is None:
+        return None, '未配置费率'
+    mode = rule['fee_mode']
+    if mode == 'hourly':
+        rate = rule['hourly_rate'] or 0
+        return round(hours * rate, 2), '%.1f小时 × %.0f元/时' % (hours, rate)
+    if mode == 'per_class':
+        base = rule['base_fee'] or 0
+        inc = rule['per_head_fee'] or 0
+        n = max(int(head_count or 0), 1)
+        return round(base + (n - 1) * inc, 2), '%.0f基础 + (%d-1)×%.0f' % (base, n, inc)
+    if mode == 'per_head':
+        unit = rule['unit_fee'] or 0
+        n = max(int(head_count or 0), 0)
+        return round(unit * n, 2), '%.0f × %d人' % (unit, n)
+    return None, '未知费率模式'
 
 
 def _self_recruit_rate(conn):
@@ -3812,24 +4695,53 @@ def _analytics_metric(current, compare):
 
 
 def _analytics_totals(conn, start, end):
-    """机构 + 自招的完成课聚合；拓科表完全不参与。"""
-    inst_rows = conn.execute('''
-        SELECT i.id AS institution_id, i.name, i.hourly_rate,
-               COALESCE(SUM(CASE WHEN s.status='完成' THEN s.hours ELSE 0 END),0) AS hours,
-               COALESCE(SUM(CASE WHEN s.status='完成' THEN 1 ELSE 0 END),0) AS completed_count
-        FROM institutions i
-        LEFT JOIN schedule s ON s.institution_id=i.id AND s.institution_id<>0
-             AND s.date>=? AND s.date<?
-        GROUP BY i.id ORDER BY i.id''', (start, end)).fetchall()
+    """机构 + 自招的完成课聚合；拓科表完全不参与。
+
+    机构工资按 fee_rules 三级命中定价（1v1 按 hourly，班课按到场人数），
+    不再硬读 institutions.hourly_rate。
+    """
+    inst_rows = conn.execute(
+        'SELECT id, name FROM institutions ORDER BY id').fetchall()
     institutions = []
     inst_hours, inst_salary, inst_count = 0.0, 0.0, 0
-    for r in inst_rows:
-        hours = round(float(r['hours'] or 0), 2)
-        salary = round(hours * float(r['hourly_rate'] or 0), 2)
-        count = int(r['completed_count'])
+    for i in inst_rows:
+        iid = i['id']
+        # 1v1（schedule 表）
+        sched = conn.execute('''
+            SELECT student_id, hours, status FROM schedule
+            WHERE institution_id=? AND status='完成' AND date>=? AND date<?''',
+            (iid, start, end)).fetchall()
+        hours = 0.0
+        salary = 0.0
+        count = 0
+        for s in sched:
+            rule = _resolve_fee_rule(conn, 'institution', iid,
+                                     student_id=s['student_id'])
+            amount, _ = _calc_fee(rule, s['hours'] or 0, 1)
+            hours = round(hours + (s['hours'] or 0), 2)
+            salary = round(salary + (amount or 0.0), 2)
+            count += 1
+        # 班课（class_sessions 表）
+        csess = conn.execute('''
+            SELECT id, hours, fee_rule_id FROM class_sessions
+            WHERE institution_id=? AND status='完成' AND date>=? AND date<?''',
+            (iid, start, end)).fetchall()
+        for c in csess:
+            head_count = conn.execute(
+                "SELECT COUNT(*) FROM session_students WHERE session_id=? "
+                "AND status NOT IN ('请假','取消')", (c['id'],)).fetchone()[0]
+            rule = None
+            if c['fee_rule_id'] is not None:
+                rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
+                                    (c['fee_rule_id'],)).fetchone()
+            if rule is None:
+                rule = _resolve_fee_rule(conn, 'institution', iid)
+            amount, _ = _calc_fee(rule, c['hours'] or 0, head_count)
+            hours = round(hours + (c['hours'] or 0), 2)
+            salary = round(salary + (amount or 0.0), 2)
+            count += 1
         institutions.append({
-            'institution_id': r['institution_id'], 'name': r['name'],
-            'hourly_rate': float(r['hourly_rate'] or 0),
+            'institution_id': iid, 'name': i['name'],
             'hours': hours, 'completed_count': count, 'salary': salary,
         })
         inst_hours = round(inst_hours + hours, 2)

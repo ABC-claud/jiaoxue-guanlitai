@@ -965,6 +965,18 @@ function bindEvents() {
     state.weekStart = mondayOf(new Date());
     try { await renderWeek(); } catch (e) { showError(e); }
   });
+  document.getElementById('copy-last-week').addEventListener('click', async function () {
+    if (!window.confirm('把上一周的课复制到当前显示周？\n复制出的课状态为「计划」，上完课改「完成」后才计入工资；撞课的课会跳过。')) return;
+    try {
+      const r = await api('/api/schedule/copy-week', {
+        method: 'POST', headers: JSON_HEADERS,
+        body: JSON.stringify({ target_start: fmtDate(state.weekStart) })
+      });
+      clearError();
+      await renderWeek();
+      window.alert('已复制 ' + r.copied + ' 节课' + (r.skipped ? '，跳过撞课 ' + r.skipped + ' 节' : ''));
+    } catch (e) { showError(e); }
+  });
 
   document.getElementById('inst-form').addEventListener('submit', async function (e) {
     e.preventDefault();
