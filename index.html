@@ -64,9 +64,17 @@
     .bar-label { width: 62px; }
     .bar-value { width: 48px; }
   }
+  /* 进程比代码旧时的醒目提示条：改代码后忘重启会天天复发，这里让它可见。 */
+  #stale-banner {
+    display: none; position: fixed; top: 0; left: 0; right: 0; z-index: 9999;
+    background: #b91c1c; color: #fff; font-size: 13px; font-weight: 600;
+    padding: 10px 16px; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  }
+  #stale-banner.show { display: block; }
 </style>
 </head>
 <body>
+<div id="stale-banner">⚠ 磁盘上的代码比当前服务新，页面可能是旧行为——请关闭窗口重新双击 run.cmd 重启。</div>
 <input type="checkbox" id="sidebar-toggle" aria-label="收起或展开侧边栏">
 <div class="app">
   <aside class="sidebar">

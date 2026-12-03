@@ -491,9 +491,24 @@ function bindRenew() {
   });
 }
 
+// 进程比代码旧时显示横幅：改 .py 后没重启，页面会是旧行为。探 /api/health 的 stale 标志，
+// 只在本页提示一次，不打断其它逻辑；探测失败（服务没起）也提示，因为那同样是「打不开」。
+async function checkStale() {
+  const banner = document.getElementById('stale-banner');
+  if (!banner) return;
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    const data = await res.json();
+    if (data.stale) banner.classList.add('show');
+  } catch (err) {
+    banner.classList.add('show');
+  }
+}
+
 async function init() {
   bindBackup();
   bindRenew();
+  checkStale();
   try {
     await loadDashboard();
   } catch (err) {

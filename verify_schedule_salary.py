@@ -45,6 +45,8 @@ def cleanup_test_data():
             marks = ','.join('?' * len(CREATED_INSTITUTIONS))
             for sql in ('DELETE FROM schedule WHERE institution_id IN (%s)',
                         'DELETE FROM students WHERE institution_id IN (%s)',
+                        # 机构删除要连带清费率规则，否则 fee_rules 留下指向空机构的幽灵行
+                        "DELETE FROM fee_rules WHERE scope='institution' AND scope_id IN (%s)",
                         'DELETE FROM institutions WHERE id IN (%s)'):
                 removed += conn.execute(sql % marks, CREATED_INSTITUTIONS).rowcount
         conn.commit()

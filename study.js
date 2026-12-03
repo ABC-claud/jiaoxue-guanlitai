@@ -14,7 +14,13 @@ const state = {
   scheduleInstitutionName: null,
   formPhotos: [],
   studentCombos: null,
-  records: []
+  records: [],
+  // 列表视图：date = 按日期（默认，一记录一行）；class = 按班课（一节课一行）；
+  // month = 按月（整月课表，1v1 与班课合并，可按机构/学生筛）
+  view: 'date',
+  classSessions: [],
+  monthStart: null,
+  overview: null
 };
 
 function fmtDate(d) {
@@ -95,6 +101,20 @@ async function loadBase() {
   renderCourseList();
   syncStudentCombos();
   updateInstitutionPreview();
+  renderInstitutionFilter();
+}
+
+// 机构筛选下拉：只在「按月」视图可用，自招课用哨兵 id=0 单列一项
+function renderInstitutionFilter() {
+  const sel = document.getElementById('filter-institution');
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">全部机构</option>' +
+    (state.institutions || []).map(function (i) {
+      return '<option value="' + i.id + '">' + escapeHtml(i.name) + '</option>';
+    }).join('') +
+    '<option value="0">自招（不挂机构）</option>';
+  sel.value = cur;
 }
 
 // ---------- 可搜索学生下拉：输入框负责过滤，隐藏 input 存 id ----------
@@ -537,6 +557,23 @@ function weekUrls() {
   return { qs: qs, start: start, end: end };
 }
 
+// 月区间：整月 1 号 ~ 月末（月视图不复用 weekStart，避免翻周把月区间打乱）
+function monthRange() {
+  const d = state.monthStart || new Date();
+  const start = fmtDate(new Date(d.getFullYear(), d.getMonth(), 1));
+  const end = fmtDate(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+  return { start: start, end: end };
+}
+
+function addMonths(d, n) {
+  return new Date(d.getFullYear(), d.getMonth() + n, 1);
+}
+
+function weekdayCn(s) {
+  const d = parseDate(s);
+  return '周' + ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
+}
+
 // 内容归一化：trim + 连续空白压成一个空格，用来判断「记录内容是否与课程标准不同」。
 // 不忽略大小写与标点——那属于内容本身的差异，用户可能真的改了。
 function normContent(s) {
@@ -572,10 +609,45 @@ function adoptButtonHtml(r) {
 }
 
 async function renderRecords() {
-  const u = weekUrls();
+  const monthMode = state.view === 'month';
+  const u = monthMode ? monthRange() : weekUrls();
   document.getElementById('week-label').textContent = u.start + ' ~ ' + u.end;
-  document.getElementById('export-link').href = '/api/study-records/export.png?' + u.qs;
-  document.getElementById('export-csv').href = '/api/study-records/export.csv?' + u.qs;
+
+  // 导航按钮在月视图下改语义（上一月/本月/下一月），否则同两个按钮两种含义会误导
+  document.getElementById('prev-week').textContent = monthMode ? '上一月' : '上一周';
+  document.getElementById('this-week').textContent = monthMode ? '本月' : '本周';
+  document.getElementById('next-week').textContent = monthMode ? '下一月' : '下一周';
+
+  const sid = document.getElementById('filter-student').value;
+  const rangeQs = 'start=' + u.start + '&end=' + u.end + (sid ? '&student_id=' + sid : '');
+  document.getElementById('export-csv').href = '/api/study-records/export.csv?' + rangeQs;
+
+  // 机构筛选只有「按月」认：按日期/按班课的接口没有机构维度，灰掉而不是假装能筛
+  const instSel = document.getElementById('filter-institution');
+  if (instSel) {
+    instSel.disabled = !monthMode;
+    instSel.title = monthMode ? '' : '机构筛选只在「按月」视图生效';
+  }
+
+  const png = document.getElementById('export-link');
+  const htmlBtn = document.getElementById('export-html');
+  if (monthMode) {
+    // 长图与链接 HTML 是「周版式」渲染，整月导会撑爆版面，这里明确禁用而不是导出半成品
+    png.setAttribute('href', '#');
+    png.classList.add('disabled');
+    png.title = '月视图暂不支持长图，请切回按周';
+    htmlBtn.disabled = true;
+    htmlBtn.title = '月视图暂不支持导出链接 HTML，请切回按周';
+  } else {
+    png.classList.remove('disabled');
+    png.title = '';
+    png.href = '/api/study-records/export.png?' + u.qs;
+    htmlBtn.disabled = false;
+    htmlBtn.title = '';
+  }
+
+  if (monthMode) return renderMonthView(u);
+  if (state.view === 'class') return renderClassView(u);
   const records = await api('/api/study-records?' + u.qs);
   state.records = records;
   const box = document.getElementById('record-list');
@@ -662,6 +734,261 @@ async function renderRecords() {
     });
   });
 }
+
+// ---------- 按班课视图：一节课一行，展开看每个人作业状态 ----------
+// 数据来自 /api/class-sessions（成员已带出 record_id/homework_status）。这是「按课次聚合」
+// 视角，与按日期视图互斥——同一批记录，两种切法，不额外落库。
+async function renderClassView(u) {
+  const box = document.getElementById('record-list');
+  // 只按日期区间取课次；学生筛选在前端做（接口按课次返回，不认 student_id）
+  const sessionsAll = await api('/api/class-sessions?start=' + u.start + '&end=' + u.end);
+  const sid = document.getElementById('filter-student').value;
+  const sessions = sid
+    ? sessionsAll.filter(function (s) {
+        return (s.students || []).some(function (m) { return String(m.student_id) === sid; });
+      })
+    : sessionsAll;
+  state.classSessions = sessions;
+  if (!sessions.length) {
+    box.innerHTML = '<div class="hint">本周暂无班课（班课在「班课与计费」页排）。</div>';
+    return;
+  }
+  box.innerHTML = sessions.map(function (s) {
+    const members = (s.students || []).map(function (m) {
+      const name = escapeHtml(m.student_name || '（未知学生）');
+      if (m.status === '请假' || m.status === '取消') {
+        return '<div class="sc-member absent"><span class="nm">' + name + '</span>' +
+          '<span class="badge hw-none">' + escapeHtml(m.status) + '</span>' +
+          '<span class="no-rec">未到场，不计人头</span></div>';
+      }
+      if (m.record_id) {
+        return '<div class="sc-member"><span class="nm">' + name + '</span>' +
+          '<select data-rec-status="' + m.record_id + '">' +
+          HW_STATUSES.map(function (st) {
+            return '<option value="' + st + '"' +
+              (st === m.homework_status ? ' selected' : '') + '>' + st + '</option>';
+          }).join('') + '</select>' +
+          '<span class="badge ' + statusClass(m.homework_status) + '">' +
+          escapeHtml(m.homework_status || '') + '</span></div>';
+      }
+      return '<div class="sc-member"><span class="nm">' + name + '</span>' +
+        '<span class="no-rec">尚未写学习记录</span></div>';
+    }).join('') || '<div class="hint">该课次无学生</div>';
+
+    return '<div class="session-card" data-session-id="' + s.id + '">' +
+      '<div class="sc-head">' +
+      '<strong>' + escapeHtml(s.course_name || '（未命名课程）') + '</strong>' +
+      '<span class="rc-meta">' + escapeHtml(s.date) +
+      ' · 机构：' + escapeHtml(s.institution_name || '—') +
+      ' · ' + (s.head_count || 0) + ' 人到场</span>' +
+      '<span class="grow"></span>' +
+      '<button data-sess-write="' + s.id + '">写学习记录</button>' +
+      '</div>' +
+      '<div class="sc-members">' + members + '</div>' +
+      '<div class="sc-write" data-write-for="' + s.id + '" hidden>' +
+      '<textarea data-write-content placeholder="课程内容（全班一致，写一次）"></textarea>' +
+      '<textarea data-write-homework placeholder="统一作业（可留空，写完后逐人改）"></textarea>' +
+      '<div class="row"><button class="primary" data-sess-save="' + s.id + '">写入到场学生</button></div>' +
+      '</div>' +
+      '</div>';
+  }).join('');
+
+  // 展开/收起写记录区
+  Array.prototype.forEach.call(box.querySelectorAll('[data-sess-write]'), function (b) {
+    b.addEventListener('click', function () {
+      const sid = b.getAttribute('data-sess-write');
+      const panel = box.querySelector('[data-write-for="' + sid + '"]');
+      if (panel) panel.hidden = !panel.hidden;
+    });
+  });
+
+  // 提交：内容写一次，后端按到场学生拆条
+  Array.prototype.forEach.call(box.querySelectorAll('[data-sess-save]'), function (b) {
+    b.addEventListener('click', async function () {
+      const sid = b.getAttribute('data-sess-save');
+      const panel = box.querySelector('[data-write-for="' + sid + '"]');
+      const content = panel.querySelector('[data-write-content]').value.trim();
+      const homework = panel.querySelector('[data-write-homework]').value;
+      if (!content) { showError(new Error('课程内容必填（全班一致，写一次）')); return; }
+      try {
+        const res = await api('/api/class-sessions/' + sid + '/study-records', {
+          method: 'POST', headers: JSON_HEADERS,
+          body: JSON.stringify({ content: content, homework: homework })
+        });
+        let msg = '已为 ' + res.created_count + ' 名学生写入学习记录';
+        if (res.skipped && res.skipped.length) {
+          msg += '，跳过 ' + res.skipped.length + ' 名已写过的学生';
+        }
+        showOk(msg);
+        await renderRecords();
+      } catch (err) { showError(err); }
+    });
+  });
+
+  // 就地改某人作业状态（有记录才可改）
+  Array.prototype.forEach.call(box.querySelectorAll('select[data-rec-status]'), function (sel) {
+    sel.addEventListener('change', async function () {
+      const rid = sel.getAttribute('data-rec-status');
+      try {
+        await api('/api/study-records/' + rid, {
+          method: 'PUT', headers: JSON_HEADERS,
+          body: JSON.stringify({ homework_status: sel.value })
+        });
+        showOk('作业状态已更新');
+        await renderRecords();
+      } catch (err) { showError(err); }
+    });
+  });
+}
+
+// ---------- 按月视图：整月课表，1v1 与班课合并成一份账 ----------
+// 数据来自 /api/month-overview：两张表取并集，逐课次给出课时/到场/记录覆盖/
+// 作业分布/按当前费率回算的工资。这里只负责渲染与筛选，不再二次统计。
+async function renderMonthView(u) {
+  const box = document.getElementById('record-list');
+  const inst = document.getElementById('filter-institution').value;
+  const stu = document.getElementById('filter-student').value;
+  let qs = 'start=' + u.start + '&end=' + u.end;
+  if (inst) qs += '&institution_id=' + inst;
+  if (stu) qs += '&student_id=' + stu;
+  const data = await api('/api/month-overview?' + qs);
+  state.overview = data;
+  const s = data.summary;
+
+  if (!s.sessions) {
+    box.innerHTML = '<div class="hint">这个月还没有课次（1v1 在排课页排，班课在「班课与计费」页排）。</div>';
+    return;
+  }
+
+  const pct = s.record_expected
+    ? Math.round(s.record_written / s.record_expected * 100) + '%'
+    : '无已完成课次';
+  const hw = s.hw || {};
+  const kpis = [
+    ['课次', s.sessions, '班课 ' + s.class_count + ' · 1v1 ' + s.one_count],
+    ['完成课时', s.hours_done, '含计划共 ' + s.hours_all],
+    ['到场人次', s.attended_person_times, '请假/取消 ' + s.absent_person_times],
+    ['记录覆盖', s.record_written + '/' + s.record_expected, pct],
+    ['课次工资', '¥' + s.salary_done, '按当前费率回算'],
+    ['待跟进作业', (hw['今日布置'] || 0) + (hw['没有写'] || 0) + (hw['未写'] || 0),
+      '今日布置 ' + (hw['今日布置'] || 0) + ' · 没写 ' + (hw['没有写'] || 0) + ' · 无记录 ' + (hw['未写'] || 0)]
+  ];
+  let html = '<div class="mo-summary">' + kpis.map(function (k) {
+    return '<div class="mo-kpi"><div class="k">' + k[0] + '</div>' +
+      '<div class="v">' + escapeHtml(String(k[1])) + '</div>' +
+      '<div class="s">' + escapeHtml(k[2]) + '</div></div>';
+  }).join('') + '</div>';
+
+  const warns = [];
+  if (s.missing_records.length) {
+    warns.push(s.missing_records.length + ' 节课已上完但没写学习记录：' +
+      s.missing_records.slice(0, 3).map(function (x) {
+        return x.date + ' ' + (x.course_name || '未命名');
+      }).join('、') + (s.missing_records.length > 3 ? ' 等' : ''));
+  }
+  if (s.pending_past.length) {
+    warns.push(s.pending_past.length + ' 节课仍是「计划」但日期已过：' +
+      s.pending_past.slice(0, 3).map(function (x) {
+        return x.date + ' ' + (x.course_name || '未命名');
+      }).join('、') + (s.pending_past.length > 3 ? ' 等' : ''));
+  }
+  if (s.fee_missing) {
+    warns.push(s.fee_missing + ' 节课没配费率，工资按 0 计——去「班课与计费」补规则');
+  }
+  if (s.fee_mode_warning) {
+    warns.push(s.fee_mode_warning + ' 节班课命中了「按小时」费率，人头没进计算，工资会偏低');
+  }
+  if (warns.length) {
+    html += '<div class="mo-warn"><strong>需要你看一眼</strong><ul>' +
+      warns.map(function (w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('') +
+      '</ul></div>';
+  }
+
+  // 按天分组
+  const byDate = {};
+  data.items.forEach(function (i) {
+    (byDate[i.date] = byDate[i.date] || []).push(i);
+  });
+  Object.keys(byDate).sort().forEach(function (d) {
+    html += '<div class="mo-day"><div class="mo-day-head">' + escapeHtml(d) +
+      ' ' + weekdayCn(d) + '<span class="bar"></span></div>' +
+      byDate[d].map(monthCardHtml).join('') + '</div>';
+  });
+
+  box.innerHTML = html;
+
+  // 就地改某人作业状态（与按班课视图同一接口）
+  Array.prototype.forEach.call(box.querySelectorAll('select[data-rec-status]'), function (sel) {
+    sel.addEventListener('change', async function () {
+      try {
+        await api('/api/study-records/' + sel.getAttribute('data-rec-status'), {
+          method: 'PUT', headers: JSON_HEADERS,
+          body: JSON.stringify({ homework_status: sel.value })
+        });
+        showOk('作业状态已更新');
+        await renderRecords();
+      } catch (err) { showError(err); }
+    });
+  });
+}
+
+function monthCardHtml(i) {
+  const isClass = i.kind === 'class';
+  const cardCls = i.status === '计划' ? ' is-plan' : (i.status === '取消' ? ' is-cancel' : '');
+  const members = (i.members || []).map(function (m) {
+    const name = escapeHtml(m.student_name || '（未知学生）');
+    if (m.status === '请假' || m.status === '取消') {
+      return '<span class="mo-m absent">' + name + ' · ' + escapeHtml(m.status) + '</span>';
+    }
+    if (m.record_id) {
+      return '<span class="mo-m">' + name + ' · ' +
+        '<select data-rec-status="' + m.record_id + '">' +
+        HW_STATUSES.map(function (st) {
+          return '<option value="' + st + '"' +
+            (st === m.homework_status ? ' selected' : '') + '>' + st + '</option>';
+        }).join('') + '</select></span>';
+    }
+    return '<span class="mo-m">' + name + ' · 未写记录</span>';
+  }).join('') || '<span class="mo-m">无学生</span>';
+
+  const meta = [
+    escapeHtml(i.institution_name || '—'),
+    isClass && i.class_name ? escapeHtml(i.class_name) : '',
+    i.hours ? i.hours + ' 课时' : '',
+    i.start_time ? escapeHtml(i.start_time) + (i.end_time ? '~' + escapeHtml(i.end_time) : '') : '',
+    i.status === '完成' ? (i.head_count || 0) + ' 人到场' : i.status
+  ].filter(Boolean).join(' · ');
+
+  const fee = i.fee || {};
+  const isDone = i.status === '完成';
+  let foot;
+  if (isDone) {
+    let feeTxt;
+    if (!fee.configured) {
+      feeTxt = '<span class="bad">未配费率</span>';
+    } else {
+      feeTxt = '<span class="money">¥' + fee.amount + '</span> ' +
+        '<span>' + escapeHtml(fee.formula || '') + '</span>';
+    }
+    const warn = fee.warning ? '<span class="miss">⚠ ' + escapeHtml(fee.warning) + '</span>' : '';
+    const miss = i.record_written === 0 ? '<span class="miss">没写学习记录</span>' : '';
+    foot = '<span>记录 ' + (i.record_written || 0) + '/' + (i.record_total || 0) + '</span>' +
+      feeTxt + warn + miss;
+  } else {
+    // 计划/请假/取消 的课没上，不显示金额——否则「还没上的课已经挣了 600」会误导
+    foot = '<span class="miss">' + escapeHtml(i.status) + ' · 不计工资与记录覆盖</span>';
+  }
+
+  return '<div class="mo-card' + cardCls + '">' +
+    '<div class="mo-head">' +
+    '<span class="mo-kind' + (isClass ? ' cls' : '') + '">' + (isClass ? '班课' : '1v1') + '</span>' +
+    '<strong>' + escapeHtml(i.course_name || '（未命名课程）') + '</strong>' +
+    '<span class="mo-meta">' + meta + '</span>' +
+    '</div>' +
+    '<div class="mo-members">' + members + '</div>' +
+    '<div class="mo-foot">' + foot + '</div></div>';
+}
+
 
 // 把当前周列表里的某条记录回填到表单（编辑态）。找不到返回 false，不抛错。
 function beginEdit(id) {
@@ -803,20 +1130,56 @@ function bindEvents() {
   });
 
   document.getElementById('prev-week').addEventListener('click', async function () {
-    state.weekStart = addDays(state.weekStart, -7);
+    if (state.view === 'month') state.monthStart = addMonths(state.monthStart || new Date(), -1);
+    else state.weekStart = addDays(state.weekStart, -7);
     try { await renderRecords(); } catch (e) { showError(e); }
   });
   document.getElementById('next-week').addEventListener('click', async function () {
-    state.weekStart = addDays(state.weekStart, 7);
+    if (state.view === 'month') state.monthStart = addMonths(state.monthStart || new Date(), 1);
+    else state.weekStart = addDays(state.weekStart, 7);
     try { await renderRecords(); } catch (e) { showError(e); }
   });
   document.getElementById('this-week').addEventListener('click', async function () {
-    state.weekStart = mondayOf(new Date());
+    if (state.view === 'month') {
+      const now = new Date();
+      state.monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    } else {
+      state.weekStart = mondayOf(new Date());
+    }
     try { await renderRecords(); } catch (e) { showError(e); }
   });
   document.getElementById('filter-student').addEventListener('change', function () {
     renderRecords().catch(showError);
   });
+  const instFilter = document.getElementById('filter-institution');
+  if (instFilter) {
+    instFilter.addEventListener('change', function () {
+      renderRecords().catch(showError);
+    });
+  }
+
+  // 视图切换：按日期（一记录一行）/ 按班课（一节课一行，展开看每人作业）
+  const viewTabs = document.getElementById('view-tabs');
+  if (viewTabs) {
+    viewTabs.addEventListener('click', function (e) {
+      const btn = e.target.closest('.view-tab');
+      if (!btn) return;
+      const v = btn.getAttribute('data-view');
+      if (v === state.view) return;
+      state.view = v;
+      Array.prototype.forEach.call(viewTabs.querySelectorAll('.view-tab'), function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      const hint = document.getElementById('view-hint');
+      if (hint) {
+        if (v === 'class') hint.textContent = '按班课：一节课一行，展开看每个人作业状态';
+        else if (v === 'month') hint.textContent = '按月：整月课表（1v1 + 班课），到场/记录覆盖/工资，可按机构/学生筛';
+        else hint.textContent = '';
+      }
+      clearMessages();
+      renderRecords().catch(showError);
+    });
+  }
 
   // 讲义照片：先暂存本地预览，保存记录拿到 id 后再逐张上传
   document.getElementById('sr-photo-file').addEventListener('change', function (e) {

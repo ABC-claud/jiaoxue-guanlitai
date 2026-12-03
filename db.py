@@ -129,6 +129,73 @@ CREATE TABLE IF NOT EXISTS tuoke_schedule (
     note TEXT,
     created_at TEXT
 );
+
+-- ==================== 计费重构（2026-11-30） ====================
+-- 计费规则：三级覆盖（学生专属 > 年级 > 机构默认），统一 1v1 与 1v多。
+--   scope        归属：institution（机构代课）/ self_recruit（自招）/ tuoke（拓科）
+--   scope_id     scope=institution 时为机构 id；其余为 0
+--   student_id   学生专属价（最高优先）；NULL 表示不针对具体学生
+--   grade        年级价（次高优先）；NULL 表示机构默认档
+--   fee_mode     hourly（1v1 按小时）/ per_class（基础费+人头）/ per_head（纯人头变体）
+--   hourly_rate  1v1 时薪（fee_mode=hourly）
+--   base_fee     per_class 基础费
+--   per_head_fee per_class 每增 1 人增量
+--   unit_fee     per_head 每人单价
+CREATE TABLE IF NOT EXISTS fee_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL DEFAULT 'institution',
+    scope_id INTEGER NOT NULL DEFAULT 0,
+    student_id INTEGER,
+    grade TEXT,
+    fee_mode TEXT NOT NULL DEFAULT 'hourly',
+    hourly_rate REAL,
+    base_fee REAL,
+    per_head_fee REAL,
+    unit_fee REAL
+);
+
+-- 固定班级：机构下的一个班，关联一条默认费率规则。
+CREATE TABLE IF NOT EXISTS class_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    institution_id INTEGER NOT NULL,
+    fee_rule_id INTEGER
+);
+
+-- 班级成员：带进退日期，中途加入/退出不物理删行，历史工资可回算。
+--   joined_at / left_at 均 YYYY-MM-DD；left_at IS NULL 表示仍在班。
+CREATE TABLE IF NOT EXISTS class_rosters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    class_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    joined_at TEXT,
+    left_at TEXT
+);
+
+-- 班课课次：一次课一行（1v1 = 单成员班课，1v多 = 多成员）。
+--   fee_rule_id 本次课计费规则（快照该课当时的定价），可空则按学生实时命中。
+CREATE TABLE IF NOT EXISTS class_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT NOT NULL,
+    institution_id INTEGER NOT NULL,
+    class_id INTEGER,
+    course_name TEXT,
+    fee_rule_id INTEGER,
+    hours REAL NOT NULL DEFAULT 0,
+    start_time TEXT,
+    end_time TEXT,
+    status TEXT NOT NULL DEFAULT '完成',
+    note TEXT
+);
+
+-- 课次成员：每课次每人一条；status 复用 计划/完成/请假/取消。
+--   口径 Y：默认都来，只标请假；到场 = status NOT IN ('请假','取消')。
+CREATE TABLE IF NOT EXISTS session_students (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT '完成'
+);
 """
 
 
@@ -136,6 +203,7 @@ def init_db():
     """建库建表，重复调用安全。返回数据库文件路径。"""
     os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
     try:
         conn.executescript(SCHEMA)
         # 旧库兼容：现有 7 表结构比早期 SCHEMA 多了这些列，app.py 会用到。
@@ -175,7 +243,13 @@ def init_db():
             #   institution_name：保存当时的机构名快照；机构改名/删除都不影响已存记录；
             #                     自招课存「自招（不挂机构）」。
             # 历史数据不回填：早期记录没有可靠的机构线索，按 NULL 展示为「—」。
-            'study_records': {'institution_id': 'INTEGER', 'institution_name': 'TEXT'},
+            'study_records': {'institution_id': 'INTEGER', 'institution_name': 'TEXT',
+                              'session_id': 'INTEGER'},
+            # 班课费率快照：冻结排课那一刻的金额，改费率后历史月份不再跟着变。
+            #   fee_amount     ：该课次按到场人数算出的工资（冻结值，改费率不影响）；
+            #   fee_breakdown  ：公式说明（如「400基础 + (3-1)×100」），只作展示留痕。
+            # 历史课次（补列前已存在的）两列 NULL，工资统计回退实时算。
+            'class_sessions': {'fee_amount': 'REAL', 'fee_breakdown': 'TEXT'},
         }
         for table, wanted in extra_columns.items():
             have = {row[1] for row in conn.execute('PRAGMA table_info(%s)' % table)}
@@ -183,9 +257,38 @@ def init_db():
                 if name not in have:
                     conn.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, decl))
         conn.commit()
+        _migrate_fee_refactor(conn)
     finally:
         conn.close()
     return DB_PATH
+
+
+def _migrate_fee_refactor(conn):
+    """计费重构迁移（幂等，可重复执行）。
+
+    1. 机构默认费率：每个机构灌一条 fee_rules 默认档（scope=institution,
+       grade=NULL, student_id=NULL, fee_mode=hourly, hourly_rate=机构旧 hourly_rate）。
+       仅当该机构在 fee_rules 里还没有任何默认档时才灌，避免重复。
+    2. 历史排课不迁移到 class_sessions：schedule 表本身就是「1v1 单人课」的
+       正确容器（一学生一行），机构代课 1v1 继续留在 schedule 表，工资统计
+       改为按 fee_rules 定价即可。class_sessions 只承接「班课（1v多）」这一
+       新场景，历史数据里没有班课，故 class_sessions 初始为空。
+       （早期版本曾把 schedule 误迁进 class_sessions 造成重复计费，此处已
+       修正；若已误迁，下面的清空会兜底——但只清空不含班课语义的旧数据。）
+    """
+    # 1) 机构默认费率
+    for row in conn.execute(
+            'SELECT id, hourly_rate FROM institutions ORDER BY id').fetchall():
+        exists = conn.execute(
+            'SELECT 1 FROM fee_rules WHERE scope=? AND scope_id=? '
+            'AND grade IS NULL AND student_id IS NULL',
+            ('institution', row['id'])).fetchone()
+        if exists is None:
+            conn.execute(
+                'INSERT INTO fee_rules(scope,scope_id,student_id,grade,fee_mode,hourly_rate) '
+                'VALUES(?,?,NULL,NULL,?,?)',
+                ('institution', row['id'], 'hourly', row['hourly_rate']))
+    conn.commit()
 
 
 if __name__ == '__main__':

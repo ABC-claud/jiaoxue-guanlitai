@@ -1619,6 +1619,20 @@ def api_month_overview():
                 out['warning'] = '班课命中了按小时费率，%d 个人头没进计算' % head_count
             return out
 
+        def _class_fee_of(sess_row, attended, fee_of):
+            """班课金额：优先用落库的费率快照（fee_amount），历史课次回退实时算。
+
+            快照存在时金额已冻结，改费率不影响历史；只有补列前的老课次
+            （fee_amount 为 NULL）才走 fee_of 实时命中。
+            """
+            amount = sess_row['fee_amount']
+            if amount is not None:
+                return {'amount': round(float(amount), 2),
+                        'formula': sess_row['fee_breakdown'] or '（费率快照）',
+                        'configured': True}
+            return fee_of(sess_row['institution_id'],
+                          None, sess_row['hours'], attended, kind='class')
+
         # ---------- 1v1（schedule） ----------
         sql = ('''SELECT s.id, s.date, s.institution_id, s.student_id, s.course_name,
                          s.hours, s.status, s.start_time, s.end_time, s.note,
@@ -1702,9 +1716,7 @@ def api_month_overview():
                 'members': members,
                 'record_written': written,
                 'record_total': len(attended) if r['status'] == '完成' else 0,
-                'fee': fee_of(r['institution_id'],
-                              members[0]['student_id'] if len(members) == 1 else None,
-                              r['hours'], len(attended), kind='class'),
+                'fee': _class_fee_of(r, len(attended), fee_of),
             })
 
         items.sort(key=lambda x: (x['date'], x['kind'], x['id']))
@@ -1793,11 +1805,29 @@ def api_class_session_create():
         status = d.get('status', '完成')
         if status not in SCHEDULE_STATUSES:
             return jsonify({'error': _STATUS_HINT}), 400
+        # 费率快照：此刻的 head_count = 全部学生（新建时都默认「完成」= 到场）。
+        # 费率解析顺序：显式 fee_rule_id → 班级 fee_rule_id → 实时命中（班课排除 hourly 档）。
+        # 先解析规则再算金额，一并落进 class_sessions，改费率后历史不漂移。
+        rule = None
+        if fee_rule_id is not None:
+            rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
+                                (fee_rule_id,)).fetchone()
+        if rule is None and class_id is not None:
+            grp = conn.execute('SELECT fee_rule_id FROM class_groups WHERE id=?',
+                               (class_id,)).fetchone()
+            if grp and grp['fee_rule_id'] is not None:
+                rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
+                                    (grp['fee_rule_id'],)).fetchone()
+        if rule is None:
+            rule = _resolve_fee_rule(conn, 'institution', inst_id,
+                                     exclude_modes=('hourly',))
+        amount, breakdown = _calc_fee(rule, hours, len(student_ids))
         cur = conn.execute(
             '''INSERT INTO class_sessions(date,institution_id,class_id,course_name,
-               fee_rule_id,hours,start_time,end_time,status,note) VALUES(?,?,?,?,?,?,?,?,?,?)''',
+               fee_rule_id,hours,start_time,end_time,status,note,fee_amount,fee_breakdown)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
             (sdate, inst_id, class_id, d.get('course_name', ''), fee_rule_id, hours,
-             start_time, end_time, status, d.get('note', '')))
+             start_time, end_time, status, d.get('note', ''), amount, breakdown))
         for sid in student_ids:
             conn.execute(
                 'INSERT INTO session_students(session_id,student_id,status) VALUES(?,?,?)',
@@ -1825,6 +1855,27 @@ def api_class_session_student_status(cid, std_id):
             (status, cid, std_id))
         if cur.rowcount == 0:
             return jsonify({'error': '该课次下无此学生'}), 404
+        # 补录改变到场人数 → per_class/per_head 的钱跟着变，必须重算费率快照，
+        # 否则「请假不计人头」的口径在快照落地后失效。重算口径与创建时一致：
+        # 优先显式 fee_rule_id，否则实时命中机构费率。
+        sess = conn.execute(
+            'SELECT institution_id, hours, fee_rule_id, fee_amount FROM class_sessions '
+            'WHERE id=?', (cid,)).fetchone()
+        if sess['fee_amount'] is not None:
+            head_count = conn.execute(
+                "SELECT COUNT(*) FROM session_students WHERE session_id=? "
+                "AND status NOT IN ('请假','取消')", (cid,)).fetchone()[0]
+            rule = None
+            if sess['fee_rule_id'] is not None:
+                rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
+                                    (sess['fee_rule_id'],)).fetchone()
+            if rule is None:
+                rule = _resolve_fee_rule(conn, 'institution', sess['institution_id'],
+                                         exclude_modes=('hourly',))
+            amount, breakdown = _calc_fee(rule, sess['hours'] or 0, head_count)
+            conn.execute(
+                'UPDATE class_sessions SET fee_amount=?, fee_breakdown=? WHERE id=?',
+                (amount, breakdown, cid))
         conn.commit()
         return jsonify({'session_id': cid, 'student_id': std_id, 'status': status})
     finally:
@@ -1958,7 +2009,8 @@ def _salary_summary_data(conn, window, year, month):
 
     # 2) 机构班课（class_sessions 表）：按到场人数套 per_class/per_head
     csess = conn.execute('''
-        SELECT cs.id, cs.institution_id, cs.hours, cs.fee_rule_id, cs.status
+        SELECT cs.id, cs.institution_id, cs.hours, cs.fee_rule_id, cs.status,
+               cs.fee_amount
         FROM class_sessions cs
         WHERE cs.institution_id<>0 AND cs.institution_id IS NOT NULL
           AND cs.status='完成' AND cs.date>=? AND cs.date<?''', (start, end)).fetchall()
@@ -1966,13 +2018,16 @@ def _salary_summary_data(conn, window, year, month):
         head_count = conn.execute(
             "SELECT COUNT(*) FROM session_students WHERE session_id=? "
             "AND status NOT IN ('请假','取消')", (c['id'],)).fetchone()[0]
-        rule = None
-        if c['fee_rule_id'] is not None:
-            rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
-                                (c['fee_rule_id'],)).fetchone()
-        if rule is None:
-            rule = _resolve_fee_rule(conn, 'institution', c['institution_id'])
-        amount, _ = _calc_fee(rule, c['hours'] or 0, head_count)
+        # 优先用落库的费率快照；历史课次（fee_amount 为 NULL）才回退实时算。
+        amount = c['fee_amount']
+        if amount is None:
+            rule = None
+            if c['fee_rule_id'] is not None:
+                rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
+                                    (c['fee_rule_id'],)).fetchone()
+            if rule is None:
+                rule = _resolve_fee_rule(conn, 'institution', c['institution_id'])
+            amount, _ = _calc_fee(rule, c['hours'] or 0, head_count)
         if amount is None:
             amount = 0.0
         if c['institution_id'] in by_inst:
@@ -3247,25 +3302,45 @@ def _fee_rule_payload(d, row=None):
             'grade': grade, 'fee_mode': fee_mode, **fields}, None
 
 
-def _resolve_fee_rule(conn, scope, scope_id, student_id=None, grade=None):
+def _resolve_fee_rule(conn, scope, scope_id, student_id=None, grade=None,
+                      exclude_modes=None):
     """三级命中费率规则：学生专属 > 年级 > 机构默认。
 
     返回 sqlite3.Row 或 None（未命中则返回 None，调用方自行兜底）。
+
+    exclude_modes：命中的规则若 fee_mode 在此集合内则跳过继续找，用于班课
+    （1v多）排除 hourly 档——hourly 是单人时薪，班课多人套它会静默少算钱。
     """
+    exclude = tuple(exclude_modes or ())
+
+    def _ok(row):
+        return row is not None and (not exclude or row['fee_mode'] not in exclude)
+
     if student_id is not None:
         row = conn.execute(
             'SELECT * FROM fee_rules WHERE scope=? AND scope_id=? '
             'AND student_id=? ORDER BY id LIMIT 1',
             (scope, scope_id, student_id)).fetchone()
-        if row is not None:
+        if _ok(row):
             return row
     if grade:
         row = conn.execute(
             'SELECT * FROM fee_rules WHERE scope=? AND scope_id=? '
             'AND student_id IS NULL AND grade=? ORDER BY id LIMIT 1',
             (scope, scope_id, grade)).fetchone()
-        if row is not None:
+        if _ok(row):
             return row
+    # 机构默认层：可能同时存在 hourly 默认档与 per_class/per_head 班课档，
+    # 排除 exclude 后按 id 取第一条；若全部被排除则返回 None。
+    if exclude:
+        rows = conn.execute(
+            'SELECT * FROM fee_rules WHERE scope=? AND scope_id=? '
+            'AND student_id IS NULL AND grade IS NULL ORDER BY id',
+            (scope, scope_id)).fetchall()
+        for row in rows:
+            if row['fee_mode'] not in exclude:
+                return row
+        return None
     row = conn.execute(
         'SELECT * FROM fee_rules WHERE scope=? AND scope_id=? '
         'AND student_id IS NULL AND grade IS NULL ORDER BY id LIMIT 1',
@@ -4723,20 +4798,22 @@ def _analytics_totals(conn, start, end):
             count += 1
         # 班课（class_sessions 表）
         csess = conn.execute('''
-            SELECT id, hours, fee_rule_id FROM class_sessions
+            SELECT id, hours, fee_rule_id, fee_amount FROM class_sessions
             WHERE institution_id=? AND status='完成' AND date>=? AND date<?''',
             (iid, start, end)).fetchall()
         for c in csess:
             head_count = conn.execute(
                 "SELECT COUNT(*) FROM session_students WHERE session_id=? "
                 "AND status NOT IN ('请假','取消')", (c['id'],)).fetchone()[0]
-            rule = None
-            if c['fee_rule_id'] is not None:
-                rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
-                                    (c['fee_rule_id'],)).fetchone()
-            if rule is None:
-                rule = _resolve_fee_rule(conn, 'institution', iid)
-            amount, _ = _calc_fee(rule, c['hours'] or 0, head_count)
+            amount = c['fee_amount']
+            if amount is None:
+                rule = None
+                if c['fee_rule_id'] is not None:
+                    rule = conn.execute('SELECT * FROM fee_rules WHERE id=?',
+                                        (c['fee_rule_id'],)).fetchone()
+                if rule is None:
+                    rule = _resolve_fee_rule(conn, 'institution', iid)
+                amount, _ = _calc_fee(rule, c['hours'] or 0, head_count)
             hours = round(hours + (c['hours'] or 0), 2)
             salary = round(salary + (amount or 0.0), 2)
             count += 1

@@ -108,6 +108,83 @@
   .rc-body p { margin: 3px 0 8px; white-space: pre-wrap; word-break: break-word; }
   .rc-actions { display: flex; gap: 6px; margin-top: 8px; }
 
+  /* 视图切换（按日期 / 按班课） */
+  .view-tabs { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; }
+  .view-tab {
+    font-size: 12px; padding: 4px 12px;
+    background: #fff; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 999px; cursor: pointer;
+  }
+  .view-tab.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+
+  /* 按班课视图：一节课一张卡，卡内每人一行作业状态 */
+  .session-card {
+    background: #fff; border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px;
+  }
+  .session-card + .session-card { margin-top: 10px; }
+  .sc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sc-head strong { font-size: 14px; }
+  .sc-head .grow { flex: 1 1 auto; }
+  .sc-members { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .sc-member {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 13px; padding: 4px 6px; border-radius: 8px;
+  }
+  .sc-member.absent { background: #fef2f2; }
+  .sc-member .nm { font-weight: 600; min-width: 64px; }
+  .sc-member select { font-size: 12px; padding: 2px 6px; }
+  .sc-member .no-rec { font-size: 12px; color: var(--muted); }
+  .sc-write { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .sc-write textarea { min-height: 54px; margin-bottom: 6px; }
+  .sc-write .row { display: flex; gap: 8px; }
+
+  /* 按月视图：一张总账 + 按天分组 */
+  .mo-summary {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px; margin-bottom: 12px;
+  }
+  .mo-kpi {
+    background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 10px;
+  }
+  .mo-kpi .k { font-size: 11px; color: var(--muted); }
+  .mo-kpi .v { font-size: 17px; font-weight: 700; }
+  .mo-kpi .s { font-size: 11px; color: var(--muted); }
+  .mo-warn {
+    background: #fffbeb; border: 1px solid #fcd34d; color: #92400e;
+    border-radius: 10px; padding: 8px 10px; font-size: 12px; margin-bottom: 12px;
+  }
+  .mo-warn ul { margin: 4px 0 0 16px; padding: 0; }
+  .mo-day { margin-bottom: 14px; }
+  .mo-day-head {
+    font-size: 12px; color: var(--muted); font-weight: 600;
+    margin: 0 0 6px; display: flex; align-items: center; gap: 8px;
+  }
+  .mo-day-head .bar { flex: 1 1 auto; height: 1px; background: var(--line); }
+  .mo-card {
+    background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 12px;
+  }
+  .mo-card + .mo-card { margin-top: 8px; }
+  .mo-card.is-plan { border-left: 3px solid #f59e0b; }
+  .mo-card.is-cancel { opacity: .65; }
+  .mo-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .mo-kind { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .mo-kind.cls { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  .mo-meta { font-size: 12px; color: var(--muted); }
+  .mo-members { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .mo-m { font-size: 12px; padding: 1px 7px; border-radius: 999px; background: #f3f4f6; }
+  .mo-m.absent { background: #fef2f2; color: #b91c1c; }
+  .mo-foot {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--line);
+    font-size: 12px; color: var(--muted);
+  }
+  .mo-foot .money { color: #047857; font-weight: 600; }
+  .mo-foot .miss { color: #b45309; font-weight: 600; }
+  .mo-foot .bad { color: #b91c1c; font-weight: 600; }
+
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .toolbar .grow { flex: 1 1 auto; }
   a.btn {
@@ -116,6 +193,7 @@
     border-radius: 9px; padding: 6px 12px;
   }
   a.btn:hover { background: #1d4ed8; }
+  a.btn.disabled { opacity: .45; pointer-events: none; }
 
   @media (max-width: 900px) {
     .form-grid { grid-template-columns: 1fr; }
@@ -272,7 +350,15 @@
       <button id="this-week">本周</button>
       <button id="next-week">下一周</button>
     </div>
+    <div class="view-tabs" id="view-tabs">
+      <button class="view-tab active" data-view="date">按日期</button>
+      <button class="view-tab" data-view="class">按班课</button>
+      <button class="view-tab" data-view="month">按月</button>
+      <span class="hint" id="view-hint" style="margin-left:8px">按班课：一节课一行，展开看每个人作业状态</span>
+    </div>
     <div class="toolbar" style="margin-bottom:14px">
+      <label class="hint" for="filter-institution">机构</label>
+      <select id="filter-institution"><option value="">全部机构</option></select>
       <label class="hint" for="filter-student-search">学生筛选</label>
       <div class="combo-wrap" style="min-width:160px">
         <input id="filter-student-search" type="text" placeholder="输入姓名筛选" autocomplete="off">

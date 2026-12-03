@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教学管理工作台 · 班课与计费</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 18px; align-items: start; }
+  .two-col > .card { margin-bottom: 0; }
+  @media (max-width: 1000px) { .two-col { grid-template-columns: 1fr; } }
+
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .item-row {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: #f9fafb; border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 11px;
+  }
+  .item-row .nm { font-weight: 600; }
+  .item-row .meta { color: var(--muted); font-size: 12px; }
+  .item-row .grow { flex: 1 1 auto; min-width: 0; }
+  .item-row .acts { display: flex; gap: 8px; flex: 0 0 auto; }
+  .item-row .acts button { font-size: 12px; padding: 4px 10px; }
+
+  .member-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: #f1f5f9; border: 1px solid var(--line); border-radius: 999px;
+    padding: 2px 6px 2px 9px; font-size: 11px;
+  }
+  .member-chip button { font-size: 11px; padding: 0 4px; line-height: 1.4; }
+  .member-chip.left { opacity: .5; text-decoration: line-through; }
+
+  .session-row {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: #f9fafb; border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 11px; margin-bottom: 8px;
+  }
+  .session-row .meta { color: var(--muted); font-size: 12px; }
+  .session-row .grow { flex: 1 1 auto; min-width: 0; }
+
+  .head-count { font-weight: 700; color: var(--accent); }
+
+  /* 费率规则表 */
+  .fee-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  .fee-table th, .fee-table td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); }
+  .fee-table th { color: var(--muted); font-weight: 600; background: #f9fafb; }
+  .fee-table td:last-child, .fee-table th:last-child { text-align: right; }
+  .fee-table .acts { display: flex; gap: 6px; justify-content: flex-end; }
+  .fee-table .acts button { font-size: 11px; padding: 3px 8px; }
+
+  .form-err { color: #b91c1c; font-weight: 600; font-size: 12px; min-height: 16px; margin-top: 8px; }
+
+  .mask { position: fixed; inset: 0; z-index: 50; background: rgba(15,23,42,.45); display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .mask[hidden] { display: none; }
+  .modal { background: #fff; border-radius: var(--radius); padding: 20px; width: min(720px, 100%); max-height: 86vh; overflow: auto; box-shadow: 0 20px 50px rgba(15,23,42,.25); }
+  .modal h3 { margin: 0 0 14px; font-size: 16px; }
+  .modal .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .modal-foot { display: flex; gap: 8px; margin-top: 14px; }
+  .modal-err { color: #b91c1c; font-weight: 600; font-size: 12px; margin-top: 10px; min-height: 16px; }
+  .modal-ok { color: #15803d; font-weight: 600; font-size: 12px; margin-top: 10px; min-height: 16px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .grid-2 input, .grid-2 select { width: 100%; min-width: 0; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<input type="checkbox" id="sidebar-toggle" aria-label="收起或展开侧边栏">
+<div class="app">
+  <aside class="sidebar">
+    <div class="sb-brand">
+      <span class="sb-mark">教</span>
+      <span class="sb-title">教学管理工作台</span>
+      <label class="sb-fold" for="sidebar-toggle" title="收起 / 展开侧边栏" role="button" aria-label="收起或展开侧边栏">
+        <svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg>
+      </label>
+    </div>
+    <div class="sb-search">⌕ 搜索功能</div>
+    <nav class="sb-nav">
+      <div class="sb-group">概览</div>
+      <a class="sb-link" href="/"><svg viewBox="0 0 16 16"><path d="M2 7 8 2l6 5v7H2z"/></svg><span>工作台首页</span></a>
+      <a class="sb-link" href="/schedule.html"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="11" rx="1"/><path d="M2 6h12M5 1v3M11 1v3"/></svg><span>排课与工资</span></a>
+      <a class="sb-link" href="/study.html"><svg viewBox="0 0 16 16"><path d="M3 2h9v12H3zM6 2v12"/></svg><span>学习记录</span></a>
+      <a class="sb-link active" href="/classes.html"><svg viewBox="0 0 16 16"><circle cx="5" cy="7" r="2.5"/><circle cx="11" cy="5" r="2"/><path d="M2 13c0-2 1.5-3.5 3-3.5S8 11 8 13M10 11c0-1.5 1-2.5 2-2.5s2 1 2 2.5"/></svg><span>班课与计费</span></a>
+      <div class="sb-group">经营</div>
+      <a class="sb-link" href="/selfrecruit.html"><svg viewBox="0 0 16 16"><rect x="2" y="4" width="12" height="9" rx="1"/><path d="M2 6h12"/></svg><span>自招销课</span></a>
+      <a class="sb-link" href="/tuoke.html"><svg viewBox="0 0 16 16"><path d="M2 14V9M6 14V5M10 14v-7M14 14V2"/></svg><span>拓科排课与利润</span></a>
+      <a class="sb-link" href="/dashboard.html"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg><span>数据看板</span></a>
+      <div class="sb-group">资料</div>
+      <a class="sb-link" href="/catalog.html"><svg viewBox="0 0 16 16"><path d="M2 4h4l2 2h6v8H2z"/></svg><span>课程目录</span></a>
+      <a class="sb-link" href="/student.html"><svg viewBox="0 0 16 16"><circle cx="8" cy="5" r="3"/><path d="M2 15c0-3 3-5 6-5s6 2 6 5"/></svg><span>学员档案</span></a>
+      <a class="sb-link" href="/changelog.html"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/></svg><span>更新日志</span></a>
+    </nav>
+    <div class="sb-user">
+      <span class="sb-avatar">海</span>
+      <span><span class="sb-who">海大</span><br><span class="sb-role">任课教师</span></span>
+    </div>
+  </aside>
+  <div class="workspace">
+<header>
+  <div class="head-crumb">教学管理工作台 / 班课与计费</div>
+  <h1>教学管理工作台</h1>
+  <p>班课（1v多）排课与补录 + 计费规则配置 · 数据全部存于本地 SQLite</p>
+</header>
+<main>
+  <div id="app-error"></div>
+
+  <div class="section-head"><h2>计费规则</h2><span class="hint">三级命中：学生专属 &gt; 年级 &gt; 机构默认；1v1 按 hourly，班课按 per_class（基础费+人头）或 per_head（纯人头）</span></div>
+  <section class="card">
+    <div class="section-head">
+      <h2>机构费率</h2>
+      <select id="fee-inst-filter"><option value="">全部机构</option></select>
+      <button id="fee-add" data-act="fee-add" class="primary">新增规则</button>
+    </div>
+    <table class="fee-table rows-hover">
+      <thead><tr><th>机构</th><th>学生</th><th>年级</th><th>模式</th><th>时薪/基础/人头/单价</th><th>操作</th></tr></thead>
+      <tbody id="fee-list"></tbody>
+    </table>
+    <p class="hint">「机构默认」档（学生/年级都空）是兜底价；给某学生设专属价、或给某年级设年级价，命中时覆盖默认档。</p>
+  </section>
+
+  <div class="two-col">
+    <section class="card">
+      <div class="section-head">
+        <h2>班级</h2>
+        <button id="group-add" data-act="group-add" class="primary">新建班级</button>
+      </div>
+      <div id="group-list" class="list"></div>
+      <p class="hint">班级成员支持中途加入/退出；退出不删历史，之前上的课工资照旧可回算。</p>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>班课课次</h2>
+        <button id="session-add" data-act="session-add" class="primary">排一节班课</button>
+      </div>
+      <div id="session-list"></div>
+      <p class="hint">排班课自动带出班级活跃成员；课后只勾「谁请假」，其余默认到场。到场 = 非请假/取消人数，工资按计费规则 + 到场人数算。</p>
+    </section>
+  </div>
+</main>
+  </div>
+</div>
+
+<div id="fee-mask" class="mask" hidden>
+  <div class="modal">
+    <h3 id="fee-title">新增费率规则</h3>
+    <div class="grid-2">
+      <div class="field"><label>归属机构</label><select id="fee-inst"></select></div>
+      <div class="field"><label>学生（留空=不针对学生）</label><select id="fee-student"></select></div>
+      <div class="field"><label>年级（留空=机构默认档）</label><input id="fee-grade" placeholder="如 高二" maxlength="10"></div>
+      <div class="field"><label>计费模式</label>
+        <select id="fee-mode">
+          <option value="hourly">hourly · 1v1 按小时</option>
+          <option value="per_class">per_class · 基础费+人头</option>
+          <option value="per_head">per_head · 纯人头</option>
+        </select>
+      </div>
+      <div class="field"><label>时薪（hourly）</label><input id="fee-hourly" type="number" min="0" step="1"></div>
+      <div class="field"><label>基础费（per_class）</label><input id="fee-base" type="number" min="0" step="1"></div>
+      <div class="field"><label>每人增量（per_class）</label><input id="fee-perhead" type="number" min="0" step="1"></div>
+      <div class="field"><label>每人单价（per_head）</label><input id="fee-unit" type="number" min="0" step="1"></div>
+    </div>
+    <div id="fee-err" class="modal-err"></div>
+    <div class="modal-foot">
+      <button id="fee-save" class="primary">保存</button>
+      <button id="fee-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="group-mask" class="mask" hidden>
+  <div class="modal">
+    <h3 id="group-title">新建班级</h3>
+    <div class="grid-2">
+      <div class="field"><label>班级名称</label><input id="group-name" placeholder="如 高三地理班"></div>
+      <div class="field"><label>所属机构</label><select id="group-inst"></select></div>
+    </div>
+    <div id="group-err" class="modal-err"></div>
+    <div class="modal-foot">
+      <button id="group-save" class="primary">保存</button>
+      <button id="group-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="sess-mask" class="mask" hidden>
+  <div class="modal">
+    <h3>排一节班课</h3>
+    <div class="grid-2">
+      <div class="field"><label>日期</label><input id="sess-date" type="date" required></div>
+      <div class="field"><label>所属机构</label><select id="sess-inst"></select></div>
+      <div class="field"><label>班级（自动带出名单）</label><select id="sess-class"></select></div>
+      <div class="field"><label>课程名</label><input id="sess-course" placeholder="课程名"></div>
+      <div class="field"><label>开始时间</label><input id="sess-start" type="text" maxlength="5" placeholder="09:30"></div>
+      <div class="field"><label>结束时间</label><input id="sess-end" type="text" maxlength="5" placeholder="11:30"></div>
+      <div class="field"><label>课时（无时段时用）</label><input id="sess-hours" type="number" min="0.5" step="0.5" value="2"></div>
+    </div>
+    <div id="sess-err" class="modal-err"></div>
+    <div class="modal-foot">
+      <button id="sess-save" class="primary">排课</button>
+      <button id="sess-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="attend-mask" class="mask" hidden>
+  <div class="modal">
+    <h3>课后补录 · 勾选请假</h3>
+    <p class="hint" style="margin-top:0">默认都到场，只需勾出当天请假的学生。</p>
+    <div id="attend-list"></div>
+    <div id="attend-err" class="modal-err"></div>
+    <div class="modal-foot">
+      <button id="attend-save" class="primary">保存</button>
+      <button id="attend-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="study-mask" class="mask" hidden>
+  <div class="modal">
+    <h3 id="study-title">写学习记录</h3>
+    <p class="hint" style="margin-top:0">课程内容对全班一致、写一次；作业各人不同，写完后在学习记录页逐人补。</p>
+    <div id="study-students" style="margin-bottom:10px"></div>
+    <div class="field"><label>课程内容（全班一致）</label>
+      <textarea id="study-content" rows="3" placeholder="这节课讲了什么，对所有到场学生一致"></textarea></div>
+    <div class="field"><label>统一作业（可留空，逐人改时再填）</label>
+      <textarea id="study-homework" rows="2" placeholder="若全班作业相同可直接填，否则留空逐人补"></textarea></div>
+    <div id="study-err" class="modal-err"></div>
+    <div id="study-success" class="modal-ok" hidden></div>
+    <div class="modal-foot">
+      <button id="study-save" class="primary">写入到场学生</button>
+      <button id="study-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<script src="/classes.js"></script>
+</body>
+</html>
